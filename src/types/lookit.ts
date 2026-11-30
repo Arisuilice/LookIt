@@ -1,15 +1,15 @@
-export type ProviderId = 'claude' | 'cursor' | 'codex' | 'antigravity' | `custom-${string}`
+export type ProviderId = 'claude' | 'cursor' | 'codex' | 'antigravity' | 'workbuddy' | `custom-${string}`
 export type IslandMode = 'compact' | 'peek' | 'expanded'
 export type ActiveTab = 'overview' | 'tasks' | 'quotas'
-export type TaskStatus = 'needs_approval' | 'failed' | 'running' | 'completed'
+export type TaskStatus = 'needs_approval' | 'failed' | 'running' | 'idle' | 'completed'
 export interface QuotaWindow {
   id: string
   label: string
   cadence: 'rolling' | 'daily' | 'weekly' | 'monthly'
-  periodHours: number
+  periodHours: number | null
   billingDay: number
   remaining: number
-  resetsAt: string
+  resetsAt: string | null
 }
 export interface ResetCardLog {
   id: string
@@ -22,18 +22,20 @@ export interface SubscriptionQuota {
   name: string
   plan: string
   windows: QuotaWindow[]
-  expiresOn: string
-  autoRenew: boolean
+  expiresOn: string | null
+  autoRenew: boolean | null
   resetCards: number
   resetCardLimit: number
-  source: 'estimated' | 'manual' | 'live'
+  source: 'detected' | 'manual' | 'live'
+  statusNote?: string | null
+  lastSyncedAt?: string | null
   burnRate: number | null
   resetLog: ResetCardLog[]
 }
 export interface AgentTask {
   id: string
   agentId: string
-  origin?: 'demo' | 'telemetry' | 'local'
+  origin: 'telemetry' | 'local'
   updatedAt?: string
   agentName: string
   workspace: string

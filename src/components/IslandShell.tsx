@@ -1,16 +1,20 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { motion, useReducedMotion } from 'motion/react'
 import { command, isDesktop, nativeEvent } from '../lib/tauriBridge'
 import { useLookItStore } from '../store/useLookItStore'
 import { useIslandBoundsSync } from '../hooks/useIslandBoundsSync'
 import { CompactPill } from './CompactPill'
-import { PeekBar } from './PeekBar'
+import { PeekBar, RefillNotice } from './PeekBar'
+import { quotaRefills, type QuotaRefill } from '../lib/quota'
 import { ExpandedPanel } from './ExpandedPanel'
+
+type Notice = QuotaRefill | { kind: 'task'; id: string }
 
 export function IslandShell() {
   const { islandMode, tasks, settings, fullscreen } = useLookItStore()
   const shell = useRef<HTMLDivElement>(null)
-  const alertTask = useRef<string | null>(null)
+  const [notice, setNotice] = useState<Notice | null>(null)
+  const hovering = useRef(false)
   const hoverTimer = useRef(0),
     leaveTimer = useRef(0),
     alertTimer = useRef(0)
@@ -20,8 +24,8 @@ export function IslandShell() {
   useIslandBoundsSync(shell, islandMode, hidden)
 
   const enter = () => {
+    hovering.current = true
     clearTimeout(leaveTimer.current)
-    clearTimeout(alertTimer.current)
     clearTimeout(hoverTimer.current)
     if (state().islandMode !== 'compact' || state().settings.triggerMode !== 'hover-peek') return
     hoverTimer.current = window.setTimeout(() => {
@@ -29,8 +33,10 @@ export function IslandShell() {
     }, 180)
   }
   const leave = () => {
+    hovering.current = false
     clearTimeout(hoverTimer.current)
     clearTimeout(leaveTimer.current)
+    if (alertTimer.current) return
     leaveTimer.current = window.setTimeout(() => {
       if (state().islandMode === 'peek') state().setMode('compact')
     }, 220)
@@ -66,31 +72,44 @@ export function IslandShell() {
   }, [])
 
   useEffect(() => {
-    // Transient alerts are based on a status change, never on the initial demo snapshot.
-    return useLookItStore.subscribe((next, prev) => {
-      if (next.islandMode !== 'peek') alertTask.current = null
-      if (
-        !prev.hydrated ||
-        next.tasks === prev.tasks ||
-        next.islandMode === 'expanded' ||
-        next.fullscreen
-      )
+    const pending: Notice[] = []
+    const clear = () => {
+      pending.length = 0
+      clearTimeout(alertTimer.current)
+      alertTimer.current = 0
+      setNotice(null)
+    }
+    const showNext = () => {
+      const item = pending.shift()
+      if (!item) {
+        clear()
+        if (!hovering.current && state().islandMode === 'peek') state().setMode('compact')
         return
-      const changed = next.tasks.find((t) => {
-        const before = prev.tasks.find((p) => p.id === t.id)
-        return (
-          before?.status !== t.status && (t.status === 'needs_approval' || t.status === 'completed')
-        )
-      })
-      if (changed) {
-        alertTask.current = changed.id
-        clearTimeout(leaveTimer.current)
-        next.setMode('peek')
-        clearTimeout(alertTimer.current)
-        alertTimer.current = window.setTimeout(() => {
-          if (state().islandMode === 'peek') state().setMode('compact')
-        }, 3200)
       }
+      setNotice(item)
+      clearTimeout(leaveTimer.current)
+      alertTimer.current = window.setTimeout(showNext, 3200)
+      if (state().islandMode === 'compact') state().setMode('peek')
+    }
+    return useLookItStore.subscribe((next, prev) => {
+      if ((next.islandMode === 'compact' && prev.islandMode !== 'compact') || (next.fullscreen && !prev.fullscreen)) clear()
+      if (!prev.hydrated || next.fullscreen || (next.tasks === prev.tasks && next.quotas === prev.quotas)) return
+      if (next.quotas !== prev.quotas) pending.push(...quotaRefills(prev.quotas, next.quotas))
+      const previous = new Map(prev.tasks.map((t) => [t.id, t.status]))
+      const changed = next.tasks !== prev.tasks && next.islandMode !== 'expanded' && next.tasks
+        .filter((t) => {
+          if (previous.get(t.id) === t.status) return false
+          if (t.status === 'needs_approval') return true
+          if (t.status !== 'completed') return false
+          // A reconciliation scan may discover yesterday's terminal records on startup.
+          return t.origin !== 'local' || Date.parse(t.finishedAt ?? t.updatedAt ?? t.startedAt) >= Date.now() - 30_000
+        })
+        .sort((a, b) => Number(b.status === 'needs_approval') - Number(a.status === 'needs_approval') ||
+          Date.parse(b.updatedAt ?? b.startedAt) - Date.parse(a.updatedAt ?? a.startedAt))[0]
+      if (changed) {
+        pending.unshift({ kind: 'task', id: changed.id })
+      }
+      if (pending.length && !alertTimer.current) showNext()
     })
   }, [])
   useEffect(() => {
@@ -146,9 +165,10 @@ export function IslandShell() {
             transition={{ duration: motionReduced ? 0 : 0.22 }}
           >
             {islandMode === 'expanded' ? (
-              <ExpandedPanel />
+              <ExpandedPanel refill={notice?.kind === 'quota' ? notice : undefined} />
             ) : islandMode === 'peek' ? (
-              <PeekBar alertTaskId={alertTask.current} />
+              notice?.kind === 'quota' ? <RefillNotice refill={notice} /> :
+                <PeekBar alertTaskId={notice?.kind === 'task' ? notice.id : null} />
             ) : (
               <CompactPill />
             )}

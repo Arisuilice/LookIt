@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { ChevronLeft, Monitor, RotateCcw } from 'lucide-react'
+import { ChevronLeft, Monitor } from 'lucide-react'
 import { command } from '../../lib/tauriBridge'
 import { useLookItStore } from '../../store/useLookItStore'
 import { CopyButton } from '../common/CopyButton'
@@ -10,6 +10,7 @@ const agentNames: Record<string, string> = {
   cursor: 'Cursor',
   codex: 'Codex',
   antigravity: 'Antigravity',
+  workbuddy: 'WorkBuddy',
 }
 
 function Switch({ label, value, change }: { label: string; value: boolean; change: () => void }) {
@@ -24,15 +25,8 @@ function Switch({ label, value, change }: { label: string; value: boolean; chang
 }
 
 export function SettingsView() {
-  const {
-    settings: s,
-    updateSettings,
-    resetDemo,
-    toggleSettings,
-    telemetryStatus,
-  } = useLookItStore()
+  const { settings: s, updateSettings, toggleSettings, telemetryStatus } = useLookItStore()
   const [monitors, setMonitors] = useState<string[]>([])
-  const [confirm, setConfirm] = useState(false)
   const [offset, setOffset] = useState(String(s.offsetY))
   useEffect(() => {
     void command<string[]>('list_monitors', {}, () => [])
@@ -144,7 +138,7 @@ export function SettingsView() {
           全局快捷键<kbd>Alt + L</kbd>
         </div>
         <Switch
-          label="自动检测本地 Agent 活动"
+          label="自动检测本地活动与订阅"
           value={s.localScannerEnabled}
           change={() => void updateSettings({ localScannerEnabled: !s.localScannerEnabled })}
         />
@@ -171,30 +165,6 @@ export function SettingsView() {
           <CopyButton text={s.authToken} label="复制认证令牌" />
         </div>
       </div>
-      {confirm ? (
-        <div className="confirm-line">
-          用初始示例替换当前任务、订阅与设置？
-          <div className="actions">
-            <button onClick={() => setConfirm(false)}>取消</button>
-            <button
-              className="danger-btn"
-              onClick={async () => {
-                if (await resetDemo()) {
-                  setConfirm(false)
-                  toggleSettings()
-                }
-              }}
-            >
-              确认重置
-            </button>
-          </div>
-        </div>
-      ) : (
-        <button className="text-btn" onClick={() => setConfirm(true)}>
-          <RotateCcw />
-          重置演示数据
-        </button>
-      )}
     </div>
   )
 }

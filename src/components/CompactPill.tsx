@@ -8,7 +8,10 @@ export function CompactPill() {
   const now = useCountdownTick()
   const alert = tasks.find((t) => t.status === 'needs_approval')
   const { tightest, soonest } = quotaSignals(quotas)
-  const expires = quotas.some((q) => daysLeft(q.expiresOn, now) <= 7)
+  const expires = quotas.some((q) => {
+    const days = daysLeft(q.expiresOn, now)
+    return days !== null && days <= 7
+  })
   return (
     <button className="compact-face" onClick={() => setMode('expanded')} aria-label="展开 LookIt">
       <span className={'pill-signal ' + (alert ? 'attention-signal' : 'tone-primary')}>
@@ -21,7 +24,11 @@ export function CompactPill() {
       <span className="pill-quota num">
         <QuotaRing value={tightest?.remaining} />
         {tightest ? tightest.remaining + '%' : '—'}
-        <span className="secondary">· {countdown(soonest?.resetsAt, now).replaceAll(' ', '')}</span>
+        {soonest && (
+          <span className="secondary">
+            · {countdown(soonest.resetsAt, now).replaceAll(' ', '')}
+          </span>
+        )}
         {expires && <i className="expiry-dot" title="有订阅将在 7 天内到期或已到期" />}
       </span>
     </button>

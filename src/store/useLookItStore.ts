@@ -1,7 +1,7 @@
 import { create } from 'zustand'
-import { createSeed } from '../data/seedData'
 import { command, nativeEvent } from '../lib/tauriBridge'
 import { rollover } from '../lib/quota'
+import type { PanelReading } from '../lib/antigravityPanel'
 import type {
   ActiveTab,
   IslandMode,
@@ -18,6 +18,7 @@ interface IslandStore extends Snapshot {
   subscribeTelemetry: () => () => void
   refreshTelemetryStatus: () => Promise<void>
   scanLocalNow: () => Promise<boolean>
+  importAntigravityQuota: (source: File | PanelReading[]) => Promise<boolean>
   sendTestTelemetryTask: () => Promise<boolean>
   islandMode: IslandMode
   activeTab: ActiveTab
@@ -42,10 +43,19 @@ interface IslandStore extends Snapshot {
   dismissTask: (id: string) => Promise<boolean>
   updateSettings: (patch: Partial<LookItSettings>) => Promise<boolean>
   resetPosition: () => Promise<boolean>
-  resetDemo: () => Promise<boolean>
 }
 
-const seed = createSeed()
+const defaultSettings: LookItSettings = {
+  triggerMode: 'hover-peek',
+  anchor: 'center',
+  monitor: 'primary',
+  offsetY: 8,
+  theme: 'dark',
+  privacyMode: false,
+  fullscreenAutoHide: true,
+  localScannerEnabled: true,
+  authToken: '',
+}
 const offline: TelemetryStatus = {
   listening: false,
   port: 19820,
@@ -90,7 +100,9 @@ export const useLookItStore = create<IslandStore>((set, get) => {
   }
   let rolling = false
   return {
-    ...seed,
+    quotas: [],
+    tasks: [],
+    settings: defaultSettings,
     hydrated: false,
     telemetryStatus: offline,
     subscribeTelemetry: () => {
@@ -112,6 +124,14 @@ export const useLookItStore = create<IslandStore>((set, get) => {
       await readStatus('get_telemetry_status')
     },
     scanLocalNow: () => readStatus('scan_local_agents_now'),
+    importAntigravityQuota: (source) => commit(async () => {
+      if (source instanceof File && source.size > 256 * 1024) throw new Error('请选择小于 256 KB 的额度 JSON 文件')
+      const input = Array.isArray(source) ? { kind: 'panel', readings: source }
+        : { kind: 'file', content: await source.text(), modified: source.lastModified }
+      return command<Snapshot>('import_antigravity_quota', { input }, () => {
+        throw new Error('请在桌面版导入额度')
+      })
+    }),
     sendTestTelemetryTask: async () => {
       try {
         await command('send_test_telemetry_task', {}, () => {
@@ -146,7 +166,16 @@ export const useLookItStore = create<IslandStore>((set, get) => {
     autoRollover: (now) => {
       if (
         rolling ||
-        !get().quotas.some((q) => q.windows.some((w) => Date.parse(w.resetsAt) <= now))
+        !get().quotas.some(
+          (q) =>
+            q.source !== 'live' &&
+            q.windows.some(
+              (w) =>
+                w.resetsAt &&
+                (w.periodHours != null || w.cadence === 'monthly') &&
+                Date.parse(w.resetsAt) <= now,
+            ),
+        )
       )
         return
       rolling = true
@@ -155,7 +184,7 @@ export const useLookItStore = create<IslandStore>((set, get) => {
           ...state,
           quotas: state.quotas.map((q) => ({
             ...q,
-            windows: q.windows.map((w) => rollover(w, now)),
+            windows: q.source === 'live' ? q.windows : q.windows.map((w) => rollover(w, now)),
           })),
         })),
       ).finally(() => {
@@ -248,6 +277,5 @@ export const useLookItStore = create<IslandStore>((set, get) => {
           settings: { ...state.settings, ...position },
         }))
       }),
-    resetDemo: () => commit(() => command('reset_demo_data', {}, () => createSeed())),
   }
 })

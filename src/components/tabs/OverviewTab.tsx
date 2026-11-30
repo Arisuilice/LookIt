@@ -9,14 +9,14 @@ import { ProviderIcon } from '../common/ProviderIcon'
 export function OverviewTab() {
   const { tasks, quotas, privacyMode, acknowledgeTask, selectProvider, setTab } = useLookItStore()
   const now = useCountdownTick()
-  const { tightest, soonest, cards } = quotaSignals(quotas)
+  const { tightest, soonest, cards, hasResetCards, syncedCount } = quotaSignals(quotas)
   const queue = attentionQueue(tasks).slice(0, 3)
   const today = new Date(now).toDateString()
   const counters = [
     [tasks.filter((t) => t.status === 'running').length, '运行中', 'primary'],
     [tasks.filter((t) => t.status === 'needs_approval').length, '待确认', 'warning'],
     [
-      tasks.filter((t) => t.finishedAt && new Date(t.finishedAt).toDateString() === today).length,
+      tasks.filter((t) => t.status === 'completed' && t.finishedAt && new Date(t.finishedAt).toDateString() === today).length,
       '今日完成',
       'tertiary',
     ],
@@ -37,11 +37,17 @@ export function OverviewTab() {
           <div className="kpi-foot">
             <span title="最近刷新">
               <Timer />
-              {countdown(soonest?.resetsAt, now)}
+              {tightest ? countdown(soonest?.resetsAt, now) : '未同步'}
             </span>
             <span className="tone-secondary">
-              <Ticket />
-              {cards} 张
+              {hasResetCards ? (
+                <>
+                  <Ticket />
+                  {cards} 张
+                </>
+              ) : (
+                `${syncedCount}/${quotas.length} 已同步`
+              )}
             </span>
           </div>
         </section>
@@ -77,7 +83,7 @@ export function OverviewTab() {
                 <div className="line task-meta">
                   <small className="ellipsis">{privacyMode ? t.agentName : t.currentStep}</small>
                   <small className="num">
-                    {t.step}/{t.totalSteps}
+                    {t.totalSteps ? `${t.step}/${t.totalSteps}` : t.step ? `${t.step} 步` : null}
                   </small>
                   <QuotaBar
                     value={t.progress === null ? null : t.progress * 100}
@@ -115,7 +121,7 @@ export function OverviewTab() {
           </button>
         </div>
         <div className="row-group">
-          {quotas.slice(0, 4).map((q) => {
+          {quotas.map((q) => {
             const signal = quotaSignals([q])
             return (
               <button
@@ -126,9 +132,23 @@ export function OverviewTab() {
                 <ProviderIcon id={q.providerId} size={23} />
                 <span className="watch-name ellipsis">{shortName(q.name)}</span>
                 <span className="plan-tag ellipsis">{privacyMode ? '•••' : q.plan}</span>
-                <QuotaBar value={signal.tightest?.remaining ?? 0} />
-                <small className="num watch-time">{countdown(signal.soonest?.resetsAt, now)}</small>
-                <span className="card-count">卡×{q.resetCards}</span>
+                {signal.tightest ? (
+                  <>
+                    <QuotaBar value={signal.tightest.remaining} />
+                    <small className="num watch-time">
+                      {countdown(signal.soonest?.resetsAt, now)}
+                    </small>
+                  </>
+                ) : (
+                  <small className="quota-unsynced push">未同步额度</small>
+                )}
+                {signal.hasResetCards ? (
+                  <span className="card-count">
+                    {q.resetCards ? `卡×${q.resetCards}` : '卡已用完'}
+                  </span>
+                ) : (
+                  signal.tightest && <small className="num">{signal.tightest.remaining}%</small>
+                )}
               </button>
             )
           })}

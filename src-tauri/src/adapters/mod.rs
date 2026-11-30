@@ -1,11 +1,18 @@
 mod antigravity_adapter;
+pub(crate) mod antigravity_cli;
+pub(crate) mod antigravity_quota;
+pub(crate) mod antigravity_setup;
 mod claude_adapter;
 mod codex_adapter;
+pub(crate) use codex_adapter::RolloutCache;
 mod cursor_adapter;
+#[cfg(windows)]
+mod watch;
+mod workbuddy_adapter;
 
 use crate::{
     db,
-    models::{AgentTask, Snapshot, TaskOrigin, TaskStatus},
+    models::{AgentTask, Snapshot, Source, SubscriptionQuota, TaskOrigin, TaskStatus},
     AppState,
 };
 use chrono::{DateTime, Duration, Utc};
@@ -24,11 +31,61 @@ const TAIL: u64 = 16 * 1024;
 
 #[derive(Default)]
 struct Discovery {
+    activity_only: bool,
     agents: Vec<String>,
     tasks: BTreeMap<String, AgentTask>,
+    quotas: BTreeMap<String, SubscriptionQuota>,
+    deleted_tasks: std::collections::HashSet<String>,
+}
+
+const NO_LOCAL_QUOTA: &str = "本地未提供实时额度，可手动校准或通过遥测上报";
+
+// Keep a nearly full window distinguishable from an actual refill.
+fn remaining_percent(percent: f64) -> u8 {
+    if percent >= 100.0 {
+        100
+    } else {
+        percent.round().clamp(0.0, 99.0) as u8
+    }
+}
+
+// Deserialize key presence without retaining credential strings.
+fn configured<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    use serde::Deserialize;
+    Ok(Option::<std::borrow::Cow<'de, str>>::deserialize(d)?.is_some_and(|v| !v.trim().is_empty()))
+}
+
+fn detected(id: &str, name: &str, note: &str) -> SubscriptionQuota {
+    SubscriptionQuota {
+        provider_id: id.into(),
+        name: name.into(),
+        plan: "本地已检测".into(),
+        windows: vec![],
+        expires_on: None,
+        auto_renew: None,
+        reset_cards: 0,
+        reset_card_limit: 0,
+        reset_log: vec![],
+        burn_rate: None,
+        source: Source::Detected,
+        status_note: Some(note.into()),
+        last_synced_at: None,
+        manual_expiry: false,
+    }
 }
 
 impl Discovery {
+    fn subscription(&mut self, id: &str, read: impl FnOnce() -> SubscriptionQuota) {
+        if self.activity_only {
+            self.agents.push(id.into());
+        } else {
+            self.tool(read());
+        }
+    }
+    fn tool(&mut self, quota: SubscriptionQuota) {
+        self.agents.push(quota.provider_id.clone());
+        self.quotas.insert(quota.provider_id.clone(), quota);
+    }
     fn activity(
         &mut self,
         agent: &str,
@@ -38,66 +95,172 @@ impl Discovery {
         stamp: DateTime<Utc>,
         now: DateTime<Utc>,
     ) {
-        if key.is_empty() || stamp > now || now - stamp > RECENT {
+        if !key.is_empty() {
+            self.record(local_task(agent, key, workspace, title, stamp), now);
+        }
+    }
+
+    fn record(&mut self, mut task: AgentTask, now: DateTime<Utc>) {
+        if task.updated_at > now || now - task.updated_at > retention(&task) {
             return;
         }
-        let id = format!("local-{agent}-{key}");
-        if self
-            .tasks
-            .get(&id)
-            .is_some_and(|old| old.updated_at >= stamp)
-        {
+        if self.tasks.get(&task.id).is_some_and(|old| {
+            (old.updated_at, old.status_reported) >= (task.updated_at, task.status_reported)
+        }) {
             return;
         }
-        let name = match agent {
-            "claude" => "Claude",
-            "cursor" => "Cursor",
-            "codex" => "Codex",
-            _ => "Antigravity",
-        };
-        let mut task = AgentTask {
-            id: id.clone(),
-            agent_id: agent.into(),
-            agent_name: name.into(),
-            workspace: workspace.into(),
-            title: title.chars().filter(|c| !c.is_control()).take(48).collect(),
-            updated_at: stamp,
-            origin: TaskOrigin::Local,
-            started_at: stamp,
-            finished_at: None,
-            status: TaskStatus::Running,
-            progress: None,
-            step: 1,
-            total_steps: 1,
-            current_step: "检测到本地活动".into(),
-        };
         age(&mut task, now);
-        self.tasks.insert(id, task);
+        self.tasks.insert(task.id.clone(), task);
+    }
+}
+
+fn local_task(
+    agent: &str,
+    key: &str,
+    workspace: &str,
+    title: &str,
+    stamp: DateTime<Utc>,
+) -> AgentTask {
+    let name = match agent {
+        "claude" => "Claude",
+        "cursor" => "Cursor",
+        "codex" => "Codex",
+        "antigravity" => "Antigravity",
+        "workbuddy" => "WorkBuddy",
+        other => other,
+    };
+    AgentTask {
+        id: format!("local-{agent}-{key}"),
+        agent_id: agent.into(),
+        agent_name: name.into(),
+        workspace: workspace
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(1024)
+            .collect(),
+        title: title.chars().filter(|c| !c.is_control()).take(48).collect(),
+        updated_at: stamp,
+        origin: TaskOrigin::Local,
+        started_at: stamp,
+        finished_at: None,
+        status: TaskStatus::Running,
+        status_reported: false,
+        progress: None,
+        step: 0,
+        total_steps: 0,
+        current_step: "检测到本地活动".into(),
+    }
+}
+
+fn report(task: &mut AgentTask, status: TaskStatus, label: &str) {
+    task.status_reported = true;
+    task.status = status;
+    task.current_step = label.into();
+    task.finished_at =
+        matches!(status, TaskStatus::Completed | TaskStatus::Failed).then_some(task.updated_at);
+    task.progress = (status == TaskStatus::Completed).then_some(1.0);
+}
+
+fn retention(task: &AgentTask) -> Duration {
+    if task.status_reported {
+        Duration::days(1)
+    } else {
+        RECENT
     }
 }
 
 fn age(task: &mut AgentTask, now: DateTime<Utc>) {
     if task.origin == TaskOrigin::Local
+        && !task.status_reported
+        && task.status == TaskStatus::Completed
+        && task.current_step == "本地活动已静止"
+    {
+        task.status = TaskStatus::Idle;
+        task.current_step = "近期无本地活动".into();
+        task.finished_at = None;
+        task.progress = None;
+    }
+    if task.origin == TaskOrigin::Local
+        && !task.status_reported
         && task.status == TaskStatus::Running
         && now - task.updated_at > ACTIVE
     {
-        task.status = TaskStatus::Completed;
-        task.finished_at = Some(task.updated_at);
-        task.progress = Some(1.0);
-        task.current_step = "本地活动已静止".into();
+        task.status = TaskStatus::Idle;
+        task.current_step = "近期无本地活动".into();
     }
 }
 
+// A closed WAL database may have no sidecars. In that case use immutable mode
+// to prevent SQLite from creating files in the provider directory.
+fn read_db(path: &Path) -> Option<rusqlite::Connection> {
+    use rusqlite::{Connection, OpenFlags};
+    metadata(path).filter(|m| m.is_file())?;
+    let sidecar = |suffix: &str| {
+        let mut name = path.as_os_str().to_owned();
+        name.push(suffix);
+        let file = PathBuf::from(name);
+        match fs::symlink_metadata(&file) {
+            Ok(_) => metadata(&file).filter(|m| m.is_file()).map(|_| true),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(false),
+            _ => None,
+        }
+    };
+    let wal = sidecar("-wal")?;
+    let shm = sidecar("-shm")?;
+    sidecar("-journal")?;
+    if wal && !shm {
+        return None;
+    }
+    let mut uri = reqwest::Url::from_file_path(path).ok()?;
+    let mut header = [0; 20];
+    fs::File::open(path).ok()?.read_exact(&mut header).ok()?;
+    if !wal && header[18] == 2 {
+        uri.set_query(Some("immutable=1"));
+    }
+    let db = Connection::open_with_flags(
+        uri.as_str(),
+        OpenFlags::SQLITE_OPEN_READ_ONLY
+            | OpenFlags::SQLITE_OPEN_URI
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .ok()?;
+    db.busy_timeout(std::time::Duration::from_millis(40)).ok()?;
+    Some(db)
+}
+
+#[cfg(test)]
 fn discover(home: Option<&Path>, appdata: Option<&Path>) -> Discovery {
-    let mut found = Discovery::default();
+    discover_selected(home, appdata, &[], &mut RolloutCache::default())
+}
+
+fn discover_selected(
+    home: Option<&Path>,
+    appdata: Option<&Path>,
+    providers: &[&str],
+    cache: &mut RolloutCache,
+) -> Discovery {
+    let selected = |id| providers.is_empty() || providers.contains(&id);
+    let mut found = Discovery {
+        activity_only: !providers.is_empty(),
+        ..Default::default()
+    };
     let now = Utc::now();
-    if let Some(home) = home {
+    if let Some(home) = home.filter(|_| selected("claude")) {
         claude_adapter::scan(home, now, &mut found);
     }
-    cursor_adapter::scan(home, appdata, now, &mut found);
+    if selected("cursor") {
+        cursor_adapter::scan(home, appdata, now, &mut found);
+    }
     if let Some(home) = home {
-        codex_adapter::scan(home, now, &mut found);
-        antigravity_adapter::scan(home, now, &mut found);
+        if selected("codex") {
+            codex_adapter::scan(home, now, &mut found, cache);
+        }
+        if selected("antigravity") {
+            antigravity_adapter::scan(home, now, &mut found);
+        }
+    }
+    if selected("workbuddy") {
+        workbuddy_adapter::scan(home, appdata, now, &mut found);
     }
     found
 }
@@ -116,6 +279,9 @@ fn metadata(path: &Path) -> Option<fs::Metadata> {
 }
 
 fn directory(root: &Path, names: &[&str]) -> Option<PathBuf> {
+    if !metadata(root)?.is_dir() {
+        return None;
+    }
     let mut path = root.to_owned();
     for name in names {
         path.push(name);
@@ -124,6 +290,14 @@ fn directory(root: &Path, names: &[&str]) -> Option<PathBuf> {
         }
     }
     Some(path)
+}
+
+fn modified_file(path: &Path) -> Option<DateTime<Utc>> {
+    metadata(path)
+        .filter(|m| m.is_file())?
+        .modified()
+        .ok()
+        .map(DateTime::from)
 }
 
 fn entries(path: &Path) -> impl Iterator<Item = PathBuf> {
@@ -177,6 +351,19 @@ fn tail_json(path: &Path) -> Vec<Value> {
         .collect()
 }
 
+// Deserialize only the adapter's allowlisted fields. Never propagate configuration contents or parse errors.
+fn read_config<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
+    const LIMIT: u64 = 2 * 1024 * 1024;
+    metadata(path).filter(|m| m.is_file() && m.len() <= LIMIT)?;
+    let file = fs::File::open(path).ok()?;
+    let mut bytes = Vec::new();
+    file.take(LIMIT + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > LIMIT {
+        return None;
+    }
+    serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes)).ok()
+}
+
 fn timestamp(value: &Value) -> Option<DateTime<Utc>> {
     if let Some(s) = value.as_str() {
         if let Ok(time) = s.parse() {
@@ -206,13 +393,33 @@ fn merge(
     found: Discovery,
     now: DateTime<Utc>,
 ) -> db::Result<()> {
+    for (id, incoming) in found.quotas {
+        let dismissed: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM dismissed_quotas WHERE id=?)",
+            [&id],
+            |r| r.get(0),
+        )?;
+        if dismissed {
+            continue;
+        }
+        if let Some(old) = s.quotas.iter_mut().find(|q| q.provider_id == id) {
+            merge_quota(old, incoming);
+        } else {
+            s.quotas.push(incoming);
+        }
+    }
+    s.tasks
+        .retain(|t| t.origin != TaskOrigin::Local || !found.deleted_tasks.contains(&t.id));
     for (id, mut task) in found.tasks {
         if !db::allows_activity(tx, &task)? {
             continue;
         }
         match s.tasks.iter_mut().find(|t| t.id == id) {
             Some(old) if old.origin == TaskOrigin::Local && old.updated_at <= task.updated_at => {
-                if task.updated_at - old.updated_at <= ACTIVE {
+                if task.started_at == task.updated_at
+                    && task.updated_at - old.updated_at <= ACTIVE
+                    && (old.finished_at.is_none() || task.updated_at == old.updated_at)
+                {
                     task.started_at = old.started_at;
                 }
                 *old = task;
@@ -225,13 +432,55 @@ fn merge(
         age(task, now);
     }
     s.tasks
-        .retain(|t| t.origin != TaskOrigin::Local || now - t.updated_at <= RECENT);
+        .retain(|t| t.origin != TaskOrigin::Local || now - t.updated_at <= retention(t));
     Ok(())
 }
 
+pub(crate) fn merge_quota(old: &mut SubscriptionQuota, mut incoming: SubscriptionQuota) {
+    if incoming.source == Source::Detected {
+        if old.source == Source::Detected {
+            old.plan = incoming.plan;
+            old.expires_on = incoming.expires_on;
+            old.status_note = incoming.status_note;
+        }
+        return;
+    }
+    if old.last_synced_at > incoming.last_synced_at
+        || (old.source == Source::Manual && old.last_synced_at == incoming.last_synced_at)
+    {
+        return;
+    }
+    let keep_expiry = old.manual_expiry
+        || (old.source == Source::Manual
+            && old.last_synced_at.is_none()
+            && old.expires_on.is_some());
+    if keep_expiry || incoming.expires_on.is_none() {
+        incoming.expires_on = old.expires_on;
+        incoming.manual_expiry = keep_expiry;
+    }
+    incoming.auto_renew = old.auto_renew;
+    if old.reset_card_limit > 0 || !old.reset_log.is_empty() {
+        incoming.reset_cards = old.reset_cards;
+        incoming.reset_card_limit = old.reset_card_limit;
+        incoming.reset_log = std::mem::take(&mut old.reset_log);
+    }
+    // A repeated sample must not undo an intervening reset-card use.
+    if old.source == Source::Live && old.last_synced_at == incoming.last_synced_at {
+        incoming.windows = std::mem::take(&mut old.windows);
+    }
+    *old = incoming;
+}
+
 pub async fn scan(state: AppState, manual: bool) -> db::Result<()> {
-    let _gate = state.scan_gate.lock().await;
-    let state = state.clone();
+    scan_selected(state, manual, Vec::new()).await
+}
+
+async fn scan_selected(
+    state: AppState,
+    manual: bool,
+    providers: Vec<&'static str>,
+) -> db::Result<()> {
+    let mut cache = state.scan_gate.clone().lock_owned().await;
     tokio::task::spawn_blocking(move || {
         let enabled = state
             .data
@@ -246,7 +495,7 @@ pub async fn scan(state: AppState, manual: bool) -> db::Result<()> {
                 .or_else(|| env::var_os("HOME"))
                 .map(PathBuf::from);
             let appdata = env::var_os("APPDATA").map(PathBuf::from);
-            discover(home.as_deref(), appdata.as_deref())
+            discover_selected(home.as_deref(), appdata.as_deref(), &providers, &mut cache)
         } else {
             Discovery::default()
         };
@@ -262,7 +511,14 @@ pub async fn scan(state: AppState, manual: bool) -> db::Result<()> {
         })?;
         if let Some(agents) = agents {
             state.update_status(|s| {
-                s.detected_agents = agents;
+                if providers.is_empty() {
+                    s.detected_agents = agents;
+                } else {
+                    s.detected_agents
+                        .retain(|id| !providers.contains(&id.as_str()));
+                    s.detected_agents.extend(agents);
+                }
+                s.detected_agents.sort();
                 s.last_scan_at = Some(now);
             });
         }
@@ -273,11 +529,33 @@ pub async fn scan(state: AppState, manual: bool) -> db::Result<()> {
 }
 
 pub async fn run(state: AppState) {
+    #[cfg(windows)]
+    let mut watcher = watch::Watcher::default();
+    let mut next_full = std::time::Instant::now();
     loop {
-        if let Err(e) = scan(state.clone(), false).await {
-            eprintln!("LookIt scan: {e}");
+        let full = std::time::Instant::now() >= next_full;
+        #[cfg(windows)]
+        let providers = {
+            let enabled = state
+                .data
+                .lock()
+                .is_ok_and(|db| db.snapshot.settings.local_scanner_enabled);
+            watcher.changes(enabled, full)
+        };
+        #[cfg(not(windows))]
+        let providers: Vec<&str> = Vec::new();
+        if full || !providers.is_empty() {
+            if let Err(e) =
+                scan_selected(state.clone(), false, if full { vec![] } else { providers }).await
+            {
+                eprintln!("LookIt scan: {e}");
+            }
+            if full {
+                next_full = std::time::Instant::now()
+                    + std::time::Duration::from_secs(if cfg!(windows) { 12 } else { 3 });
+            }
         }
-        tokio::time::sleep(std::time::Duration::from_secs(8)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(450)).await;
     }
 }
 
@@ -319,10 +597,7 @@ mod tests {
             found.tasks["local-claude-d-work-one"].status,
             TaskStatus::Running
         );
-        assert_eq!(
-            found.tasks["local-claude-older"].status,
-            TaskStatus::Completed
-        );
+        assert_eq!(found.tasks["local-claude-older"].status, TaskStatus::Idle);
         assert!(found.tasks.contains_key("local-claude-metadata-only"));
         assert!(!serde_json::to_string(&found.tasks)
             .unwrap()
@@ -409,6 +684,124 @@ mod tests {
     }
 
     #[test]
+    fn detected_membership_reads_only_supported_billing_fields() {
+        let dir = tempdir().unwrap();
+        let home = dir.path();
+        let claude = home.join(".claude");
+        let storage = home.join("Cursor/User/globalStorage");
+        for path in [&claude, &storage, &home.join(".gemini/antigravity")] {
+            fs::create_dir_all(path).unwrap();
+        }
+        let conn = rusqlite::Connection::open(storage.join("state.vscdb")).unwrap();
+        conn.execute_batch("CREATE TABLE ItemTable(key TEXT PRIMARY KEY,value BLOB);
+            INSERT INTO ItemTable VALUES('cursorAuth/stripeMembershipType','pro'), ('cursorAuth/stripeSubscriptionStatus','active'),
+            ('cursorAuth/cachedEmail','private@example.invalid')").unwrap();
+        let settings = claude.join("settings.json");
+        fs::write(&settings, json!({"env":{"ANTHROPIC_BASE_URL":"https://private@relay.example.invalid/path?key=private",
+            "ANTHROPIC_API_KEY":"private"}}).to_string()).unwrap();
+        let scan = || discover(Some(home), Some(home)).quotas;
+        let qs = scan();
+        assert_eq!(qs["cursor"].plan, "Pro");
+        assert!(qs["cursor"]
+            .status_note
+            .as_ref()
+            .unwrap()
+            .contains("active"));
+        assert_eq!(qs["claude"].plan, "自定义 API");
+        assert_eq!(
+            qs["claude"].status_note.as_deref(),
+            Some("中转接口: relay.example.invalid · 无订阅配额窗口")
+        );
+        for q in qs.values() {
+            assert_eq!(q.source, Source::Detected);
+            assert!(q.expires_on.is_none() && q.auto_renew.is_none() && q.windows.is_empty());
+            assert_eq!(
+                (q.reset_cards, q.reset_card_limit, q.reset_log.len()),
+                (0, 0, 0)
+            );
+            assert!(!serde_json::to_string(q).unwrap().contains("private"));
+        }
+        fs::write(&settings, r#"{"env":{"ANTHROPIC_BASE_URL":"https://api.anthropic.com/v1","ANTHROPIC_AUTH_TOKEN":"private"}}"#).unwrap();
+        assert_eq!(scan()["claude"].plan, "API Key");
+        fs::write(&settings, "{}").unwrap();
+        fs::write(claude.join(".credentials.json"), r#"{"claudeAiOauth":{"subscriptionType":"max","rateLimitTier":"default_claude_max_20x","accessToken":"private"}}"#).unwrap();
+        assert_eq!(scan()["claude"].plan, "Max 20x");
+        fs::write(claude.join(".credentials.json"), "{}").unwrap();
+        fs::write(
+            home.join(".claude.json"),
+            r#"{"oauthAccount":{"subscriptionType":"team"}}"#,
+        )
+        .unwrap();
+        assert_eq!(scan()["claude"].plan, "Team");
+    }
+
+    #[test]
+    fn quota_scans_respect_dismissals_manual_overrides_and_true_sample_times() {
+        let now = Utc::now();
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("lookit.db");
+        let mut db = Database::open(&path).unwrap();
+        let local = detected("claude", "Claude", NO_LOCAL_QUOTA);
+        let scan = |q: &SubscriptionQuota| {
+            let mut found = Discovery::default();
+            found.tool(q.clone());
+            found
+        };
+        let mut manual = crate::models::fixtures::quota("claude", now);
+        manual.expires_on = Some(now.date_naive());
+        manual.use_reset_card("week", now).unwrap();
+        let real_expiry = now.date_naive() + Duration::days(7);
+        db.change(now, |s, tx| merge(s, tx, scan(&local), now))
+            .unwrap();
+        assert_eq!(db.snapshot.quotas, [local.clone()]);
+        db.change(now, |s, tx| db::delete_quota(s, tx, "claude"))
+            .unwrap();
+        drop(db);
+        let mut db = Database::open(&path).unwrap();
+        assert!(!db
+            .change(now, |s, tx| merge(s, tx, scan(&local), now))
+            .unwrap());
+        assert!(db.snapshot.quotas.is_empty());
+        db.change(now, |s, tx| {
+            db::upsert_manual_quota(s, tx, manual.clone(), now)
+        })
+        .unwrap();
+        manual = db.snapshot.quotas[0].clone();
+        assert!(!db
+            .change(now, |s, tx| merge(s, tx, scan(&local), now))
+            .unwrap());
+        let mut live = local.clone();
+        live.source = Source::Live;
+        live.windows = manual.windows[..1].to_vec();
+        live.windows[0].remaining = 17;
+        live.plan = "Pro".into();
+        live.expires_on = Some(real_expiry);
+        live.last_synced_at = Some(now - Duration::seconds(1));
+        assert!(!db
+            .change(now, |s, tx| merge(s, tx, scan(&live), now))
+            .unwrap());
+        live.last_synced_at = Some(now + Duration::seconds(1));
+        assert!(db
+            .change(now, |s, tx| merge(s, tx, scan(&live), now))
+            .unwrap());
+        let q = &db.snapshot.quotas[0];
+        assert_eq!(q.windows, live.windows);
+        assert_eq!(q.expires_on, manual.expires_on);
+        assert_eq!(q.reset_log, manual.reset_log);
+        assert_eq!(
+            (q.reset_cards, q.reset_card_limit),
+            (manual.reset_cards, manual.reset_card_limit)
+        );
+        assert_eq!(q.source, Source::Live);
+        assert!(!db
+            .change(now, |s, tx| merge(s, tx, scan(&live), now))
+            .unwrap());
+        assert!(!db
+            .change(now, |s, tx| merge(s, tx, scan(&local), now))
+            .unwrap());
+    }
+
+    #[test]
     fn missing_corrupt_and_unrelated_files_are_silent() {
         let dir = tempdir().unwrap();
         assert!(discover(None, None).agents.is_empty());
@@ -466,7 +859,7 @@ mod tests {
                 .find(|t| t.id == first)
                 .unwrap()
                 .status,
-            TaskStatus::Completed
+            TaskStatus::Idle
         );
         db.change(inactive, |s, tx| db::dismiss(s, tx, first, inactive))
             .unwrap();

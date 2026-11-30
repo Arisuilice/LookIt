@@ -61,7 +61,6 @@ h3,
   letter-spacing: -0.01em;
 }
 small,
-.small,
 .plan-tag {
   font-size: 11px;
   font-weight: 500;
@@ -186,6 +185,7 @@ pre {
 .provider-codex {
   color: var(--provider-codex);
 }
+.provider-workbuddy { color: var(--md-primary); }
 .provider-antigravity,
 .provider-custom {
   color: var(--provider-antigravity);
@@ -471,6 +471,7 @@ section > .section-head {
   gap: 5px;
 }
 .kpi-foot {
+  flex-wrap: wrap;
   justify-content: space-between;
   margin-top: 5px;
   color: var(--md-on-surface-variant);
@@ -709,6 +710,11 @@ summary::-webkit-details-marker {
   gap: 8px;
   padding: 11px 0;
 }
+.panel-quota-input, .panel-quota-input label { display: grid; gap: 6px; }
+.panel-quota-input textarea {
+  width: 100%; resize: vertical; color: inherit; background: var(--md-surface-low);
+  border: 1px solid var(--md-outline-variant); border-radius: 6px; padding: 6px; font: inherit;
+}
 .quota-track .line {
   margin-bottom: 4px;
   font-size: 11px;
@@ -722,6 +728,17 @@ summary::-webkit-details-marker {
   align-items: stretch;
   gap: 4px;
   flex-wrap: wrap;
+}
+.quota-note {
+  margin: 0;
+  color: var(--md-on-surface-variant);
+  font-size: 12px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.quota-unsynced {
+  color: var(--md-on-surface-variant);
+  white-space: nowrap;
 }
 .quota-meta > div {
   display: flex;
@@ -810,7 +827,7 @@ summary::-webkit-details-marker {
 }
 .edit-form {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
 }
 .edit-form label,

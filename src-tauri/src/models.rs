@@ -39,23 +39,24 @@ pub struct QuotaWindow {
     pub id: String,
     pub label: String,
     pub cadence: Cadence,
-    pub period_hours: u32,
+    pub period_hours: Option<u32>,
     pub billing_day: u32,
     pub remaining: u8,
-    pub resets_at: DateTime<Utc>,
+    pub resets_at: Option<DateTime<Utc>>,
 }
 
 impl QuotaWindow {
     fn rollover(&mut self, now: DateTime<Utc>) {
-        if self.resets_at > now {
+        let Some(due) = self.resets_at else { return };
+        if due > now {
             return;
         }
-        self.resets_at = if self.cadence == Cadence::Monthly {
+        self.resets_at = Some(if self.cadence == Cadence::Monthly {
             let first = now
                 .date_naive()
                 .with_day(1)
                 .unwrap()
-                .and_time(self.resets_at.time())
+                .and_time(due.time())
                 .and_utc();
             let billing = |first: DateTime<Utc>| {
                 let last = first.checked_add_months(Months::new(1)).unwrap() - Duration::days(1);
@@ -68,10 +69,13 @@ impl QuotaWindow {
                 billing(first.checked_add_months(Months::new(1)).unwrap())
             }
         } else {
-            let period = i64::from(self.period_hours) * 3600;
-            let missed = (now - self.resets_at).num_seconds() / period;
-            self.resets_at + Duration::seconds((missed + 1) * period)
-        };
+            let Some(hours) = self.period_hours else {
+                return;
+            };
+            let period = i64::from(hours) * 3600;
+            let missed = (now - due).num_seconds() / period;
+            due + Duration::seconds((missed + 1) * period)
+        });
         self.remaining = 100;
     }
 }
@@ -88,7 +92,7 @@ pub struct ResetCardLog {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Source {
-    Estimated,
+    Detected,
     Manual,
     Live,
 }
@@ -101,8 +105,16 @@ pub struct SubscriptionQuota {
     pub plan: String,
     #[serde(default)]
     pub windows: Vec<QuotaWindow>,
-    pub expires_on: NaiveDate,
-    pub auto_renew: bool,
+    #[serde(default)]
+    pub expires_on: Option<NaiveDate>,
+    #[serde(default)]
+    pub auto_renew: Option<bool>,
+    #[serde(default)]
+    pub status_note: Option<String>,
+    #[serde(default)]
+    pub last_synced_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub manual_expiry: bool,
     pub reset_cards: u32,
     pub reset_card_limit: u32,
     pub source: Source,
@@ -116,7 +128,6 @@ impl SubscriptionQuota {
         if self.provider_id.trim().is_empty()
             || self.name.trim().is_empty()
             || self.plan.trim().is_empty()
-            || self.windows.is_empty()
             || self.reset_cards > self.reset_card_limit
         {
             return Err("请检查名称、方案、额度窗口和重置卡数量".into());
@@ -127,7 +138,7 @@ impl SubscriptionQuota {
                 || !ids.insert(&w.id)
                 || w.label.trim().is_empty()
                 || w.remaining > 100
-                || !(1..=8784).contains(&w.period_hours)
+                || w.period_hours.is_some_and(|h| !(1..=8784).contains(&h))
                 || !(1..=31).contains(&w.billing_day)
             {
                 return Err("额度窗口参数无效".into());
@@ -136,6 +147,10 @@ impl SubscriptionQuota {
         Ok(())
     }
     pub fn rollover(&mut self, now: DateTime<Utc>) {
+        // Live percentages belong to the last observation. A deadline alone is not a new sample.
+        if self.source == Source::Live {
+            return;
+        }
         for window in &mut self.windows {
             window.rollover(now);
         }
@@ -171,6 +186,7 @@ pub enum TaskStatus {
     Failed,
     #[default]
     Running,
+    Idle,
     Completed,
 }
 
@@ -178,7 +194,6 @@ pub enum TaskStatus {
 #[serde(rename_all = "lowercase")]
 pub enum TaskOrigin {
     #[default]
-    Demo,
     Telemetry,
     Local,
 }
@@ -186,6 +201,8 @@ pub enum TaskOrigin {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentTask {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub status_reported: bool,
     #[serde(default)]
     pub origin: TaskOrigin,
     #[serde(default)]
@@ -262,61 +279,76 @@ pub struct Snapshot {
     pub settings: LookItSettings,
 }
 impl Snapshot {
+    pub fn empty() -> Self {
+        Self {
+            revision: 0,
+            quotas: Vec::new(),
+            tasks: Vec::new(),
+            settings: LookItSettings::default(),
+        }
+    }
     pub fn rollover(&mut self, now: DateTime<Utc>) {
         for quota in &mut self.quotas {
             quota.rollover(now);
         }
     }
-    pub fn demo(now: DateTime<Utc>) -> Self {
-        #[derive(Deserialize)]
-        struct Fixture {
-            epoch: DateTime<Utc>,
-            quotas: Vec<SubscriptionQuota>,
-            tasks: Vec<AgentTask>,
-        }
-        let Fixture {
-            epoch,
-            mut quotas,
-            mut tasks,
-        } = serde_json::from_str(include_str!("../../src/data/demo.json"))
-            .expect("Invalid bundled demo");
-        let delta = now - epoch;
-        for q in &mut quotas {
-            q.expires_on += now.date_naive() - epoch.date_naive();
-            for w in &mut q.windows {
-                w.resets_at += delta;
-                w.billing_day = w.resets_at.day();
-            }
-            for log in &mut q.reset_log {
-                log.used_at += delta;
-            }
-        }
-        for t in &mut tasks {
-            t.started_at += delta;
-            t.finished_at = t.finished_at.map(|v| v + delta);
-            t.updated_at = t.finished_at.unwrap_or(t.started_at);
-        }
+}
+
+impl Default for LookItSettings {
+    fn default() -> Self {
         Self {
-            revision: 0,
-            quotas,
-            tasks,
-            settings: LookItSettings {
-                trigger_mode: TriggerMode::HoverPeek,
-                anchor: Anchor::Center,
-                monitor: "primary".into(),
-                offset_y: 8,
-                theme: Theme::Dark,
-                privacy_mode: false,
-                fullscreen_auto_hide: true,
-                local_scanner_enabled: true,
-                auth_token: Uuid::new_v4().to_string(),
-            },
+            trigger_mode: TriggerMode::HoverPeek,
+            anchor: Anchor::Center,
+            monitor: "primary".into(),
+            offset_y: 8,
+            theme: Theme::Dark,
+            privacy_mode: false,
+            fullscreen_auto_hide: true,
+            local_scanner_enabled: true,
+            auth_token: Uuid::new_v4().to_string(),
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod fixtures {
+    use super::*;
+
+    pub fn quota(id: &str, now: DateTime<Utc>) -> SubscriptionQuota {
+        let window = |id: &str, cadence, hours, remaining| QuotaWindow {
+            id: id.into(),
+            label: id.into(),
+            cadence,
+            period_hours: Some(hours),
+            billing_day: 1,
+            remaining,
+            resets_at: Some(now + Duration::hours(i64::from(hours))),
+        };
+        SubscriptionQuota {
+            provider_id: id.into(),
+            name: id.into(),
+            plan: "Pro".into(),
+            windows: vec![
+                window("session", Cadence::Rolling, 5, 38),
+                window("week", Cadence::Weekly, 168, 60),
+            ],
+            expires_on: None,
+            auto_renew: None,
+            status_note: None,
+            last_synced_at: None,
+            manual_expiry: false,
+            reset_cards: 2,
+            reset_card_limit: 3,
+            source: Source::Manual,
+            burn_rate: None,
+            reset_log: vec![],
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::fixtures::quota;
     use super::*;
 
     #[test]
@@ -337,7 +369,7 @@ mod tests {
     #[test]
     fn card_resets_only_selected_window_and_logs_once() {
         let now = Utc::now();
-        let mut q = Snapshot::demo(now).quotas.remove(0);
+        let mut q = quota("claude", now);
         let first = q.windows[0].remaining;
         let previous = q.windows[1].remaining;
         let logs = q.reset_log.len();
@@ -361,30 +393,43 @@ mod tests {
 
     #[test]
     fn rolls_over_once_at_boundary_and_skips_missed_intervals() {
-        let mut q = Snapshot::demo(Utc::now()).quotas.remove(0);
-        let due = q.windows[0].resets_at;
+        let mut q = quota("claude", Utc::now());
+        let due = q.windows[0].resets_at.unwrap();
         q.rollover(due - Duration::milliseconds(1));
         assert_eq!(q.windows[0].remaining, 38);
         q.rollover(due);
-        assert_eq!(q.windows[0].resets_at, due + Duration::hours(5));
+        assert_eq!(q.windows[0].resets_at, Some(due + Duration::hours(5)));
         q.rollover(due + Duration::hours(16));
-        assert_eq!(q.windows[0].resets_at, due + Duration::hours(20));
+        assert_eq!(q.windows[0].resets_at, Some(due + Duration::hours(20)));
         assert_eq!(q.windows[0].remaining, 100);
         assert_eq!(q.reset_cards, 2);
     }
 
     #[test]
+    fn live_measurements_wait_for_the_provider_after_the_deadline() {
+        let now = Utc::now();
+        let mut q = quota("claude", now);
+        q.source = Source::Live;
+        q.windows[0].resets_at = Some(now);
+        let observed = q.windows.clone();
+        q.rollover(now + Duration::days(1));
+        assert_eq!(q.windows, observed);
+    }
+
+    #[test]
     fn monthly_billing_recovers_day_31_after_february() {
-        let mut w = Snapshot::demo(Utc::now())
-            .quotas
-            .remove(1)
-            .windows
-            .remove(0);
-        w.resets_at = "2024-01-31T12:00:00Z".parse().unwrap();
-        w.billing_day = 31;
-        w.rollover(w.resets_at);
-        assert_eq!(w.resets_at.date_naive().to_string(), "2024-02-29");
-        w.rollover(w.resets_at);
-        assert_eq!(w.resets_at.date_naive().to_string(), "2024-03-31");
+        let mut w = QuotaWindow {
+            id: "month".into(),
+            label: "month".into(),
+            cadence: Cadence::Monthly,
+            period_hours: None,
+            billing_day: 31,
+            remaining: 0,
+            resets_at: Some("2024-01-31T12:00:00Z".parse().unwrap()),
+        };
+        w.rollover(w.resets_at.unwrap());
+        assert_eq!(w.resets_at.unwrap().date_naive().to_string(), "2024-02-29");
+        w.rollover(w.resets_at.unwrap());
+        assert_eq!(w.resets_at.unwrap().date_naive().to_string(), "2024-03-31");
     }
 }

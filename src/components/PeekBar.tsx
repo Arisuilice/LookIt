@@ -2,8 +2,28 @@ import { ChevronDown } from 'lucide-react'
 import { useLookItStore } from '../store/useLookItStore'
 import { useCountdownTick } from '../hooks/useCountdownTick'
 import { attentionQueue, countdown, quotaSignals, statusInfo } from '../lib/quota'
+import type { QuotaRefill } from '../lib/quota'
 import { ProviderIcon } from './common/ProviderIcon'
 import { QuotaBar } from './common/QuotaBar'
+
+export function RefillNotice({ refill }: { refill: QuotaRefill }) {
+  const { setMode, selectProvider } = useLookItStore()
+  const windows = refill.windows.join('、')
+  return (
+    <button className="peek-face" onClick={() => {
+      selectProvider(refill.providerId)
+      setMode('expanded')
+    }} aria-label={`查看 ${refill.name} 额度，${windows}已恢复至 100%`}>
+      <ProviderIcon id={refill.providerId} size={30} />
+      <span className="peek-content" role="status">
+        <span className="line"><strong className="ellipsis">{refill.name} 额度已恢复</strong>
+          <strong className="num push">100%</strong></span>
+        <span className="line"><span className="ellipsis" title={windows}>{windows}</span>
+          <ChevronDown className="push" size={12} /></span>
+      </span>
+    </button>
+  )
+}
 
 export function PeekBar({ alertTaskId }: { alertTaskId: string | null }) {
   const { tasks, quotas, privacyMode, setMode } = useLookItStore()
@@ -24,22 +44,26 @@ export function PeekBar({ alertTaskId }: { alertTaskId: string | null }) {
           </small>
           {task && (
             <small className="num">
-              {task.step}/{task.totalSteps}
+              {task.totalSteps ? `${task.step}/${task.totalSteps}` : task.step ? `${task.step} 步` : null}
             </small>
           )}
         </span>
         <span className="line peek-bottom">
-          <QuotaBar
-            value={
-              task
-                ? task.progress === null
-                  ? null
-                  : task.progress * 100
-                : (tightest?.remaining ?? 0)
-            }
-            tone={task ? statusInfo[task.status][1] : undefined}
-            label={task ? '任务进度' : '剩余额度'}
-          />
+          {task || tightest ? (
+            <QuotaBar
+              value={
+                task
+                  ? task.progress === null
+                    ? null
+                    : task.progress * 100
+                  : (tightest?.remaining ?? null)
+              }
+              tone={task ? statusInfo[task.status][1] : undefined}
+              label={task ? '任务进度' : '剩余额度'}
+            />
+          ) : (
+            <small className="quota-unsynced">未同步额度</small>
+          )}
           <small className="num">{countdown(soonest?.resetsAt, now)}</small>
           <small>点击展开</small>
           <ChevronDown size={12} />

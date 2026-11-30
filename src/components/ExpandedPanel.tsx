@@ -6,8 +6,10 @@ import { OverviewTab } from './tabs/OverviewTab'
 import { TasksTab } from './tabs/TasksTab'
 import { QuotasTab } from './tabs/QuotasTab'
 import { SettingsView } from './tabs/SettingsView'
+import type { QuotaRefill } from '../lib/quota'
+import { RefillNotice } from './PeekBar'
 
-export function ExpandedPanel() {
+export function ExpandedPanel({ refill }: { refill?: QuotaRefill }) {
   const s = useLookItStore()
   const body = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
@@ -16,7 +18,7 @@ export function ExpandedPanel() {
       const item = document.getElementById('quota-' + s.selectedProviderId)
       if (item && body.current) body.current.scrollTop = item.offsetTop - 8
     }
-  }, [s.activeTab, s.showSettings])
+  }, [s.activeTab, s.showSettings, s.selectedProviderId])
   return (
     <section className="panel" aria-label="LookIt 面板">
       <header className="panel-header">
@@ -62,6 +64,7 @@ export function ExpandedPanel() {
           </button>
         </div>
       </header>
+      {refill && <RefillNotice refill={refill} />}
       {s.error && (
         <div className="error-line" role="alert">
           {s.error}

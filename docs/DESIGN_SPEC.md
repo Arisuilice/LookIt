@@ -13,7 +13,8 @@ It provides a calm, high-precision ambient bar anchored at the top-center of the
 2. **Cursor** (`cursor`) — e.g., Cursor Pro / Ultra (monthly fast requests / pooled credits, reset/top-up packs, `%APPDATA%/Cursor/User/globalStorage` & `~/.cursor` local activity detection).
 3. **ChatGPT / Codex** (`codex`) — e.g., ChatGPT Pro / Plus & Codex CLI (5h / weekly Codex quota, `~/.codex` local session/history detection + Codex hooks).
 4. **Antigravity** (`antigravity`) — e.g., Antigravity AI subscription (model quota windows, reset/refresh schedule, `~/.gemini/antigravity/brain` & `conversations` local activity detection).
-5. Plus extensible **Custom Provider** support for any additional subscription agent.
+5. **WorkBuddy** (`workbuddy`) — local session status, workspace and title, with a manual or telemetry-fed quota ledger.
+6. Plus extensible **Custom Provider** support for any additional subscription agent.
 
 ---
 
@@ -88,7 +89,7 @@ Use MD3 **Emphasized Decelerate** motion (`cubic-bezier(0.05, 0.7, 0.1, 1.0)`, 2
    - **Tab 3: 额度 (Quotas)**
      - Expandable MD3 tonal cards for each subscription provider (`Claude / Claude Code`, `Cursor`, `ChatGPT / Codex`, `Antigravity`, plus `+ 添加工具` button).
      - **Always-visible summary**:
-       - Provider icon + Name + Plan badge (`Max 20x`, `Pro`, etc.) + Sync status dot (`实时` / `估算` / `手动`).
+       - Provider icon + Name + Plan badge (`Max 20x`, `Pro`, etc.) + Sync status dot (`实时` / `本地` / `手动`).
        - Multi-track quota bars (e.g., `5h 滑动窗口` + `周额度` or `月度 Fast Requests`), each with remaining % and live `HH:MM:SS` / `Xh Ym` countdown.
        - Clean 2-pill metadata row:
          - **Subscription Expiry**: `12/18 到期 · 剩 18 天` (amber if ≤7 days, coral if expired, auto-renew indicator).
@@ -148,7 +149,7 @@ d:\LookIt\
 │   ├── types/
 │   │   └── lookit.ts                     # Shared TS contracts matching Rust serde types
 │   ├── store/
-│   │   └── useLookItStore.ts             # Zustand store + Tauri IPC bridge + demo fallback
+│   │   └── useLookItStore.ts             # Zustand store + Tauri IPC bridge
 │   ├── hooks/
 │   │   ├── useIslandBoundsSync.ts        # Reports ResizeObserver DOM rect to Rust hit-tester
 │   │   └── useCountdownTick.ts           # Synchronized 1s ticker for live tabular countdowns
@@ -199,7 +200,18 @@ d:\LookIt\
   - **Claude Code**: checks `~/.claude/history.jsonl` and recent file mtimes in `~/.claude/projects` + active `claude` process presence.
   - **Cursor**: checks `~/.cursor/projects` / `%APPDATA%/Cursor/User/globalStorage` recent activity + `Cursor.exe` process presence.
   - **Codex**: checks `~/.codex/session_index.jsonl` / `~/.codex/history.jsonl` recent entries + `codex` process presence.
-  - **Antigravity**: checks `~/.gemini/antigravity/brain` recent modification timestamps to surface active conversations/tasks.
+  - **Antigravity** reads the conversation summaries in the desktop, IDE and CLI data directories. It reads metadata for known conversation and artifact files when a session has no recent summary. Reported steps are counts of recorded steps. An idle session appears as idle.
+  - **WorkBuddy** reads session metadata in `~/.workbuddy/workbuddy.db` and watches project transcript modification times. Its quota card accepts manual calibration and telemetry.
+- On Windows, directory-change notifications wake the affected adapter. A 12-second reconciliation scan discovers new installations and recovers missed notifications. Local activity without a terminal event becomes idle after three minutes. Codex rollout events identify a finished or interrupted turn.
+
+### Antigravity quota on Windows
+
+Build the Windows installer with `pnpm build:installer`. Its welcome page offers **接入 Antigravity 额度同步（可选）** when it detects the desktop app or CLI. This option starts unchecked. Selecting it reuses an installed CLI or runs Google's per-user installer, connects the official status line, and opens the interactive client for sign-in. Silent and passive installations skip this step. [Google's installation guide](https://antigravity.google/docs/getting-started?tab=cli)
+
+Users can also enable or disconnect the integration under **额度 → 接入 Antigravity 额度** (expand the Antigravity card when present). LookIt preserves custom or disabled status lines. Disconnecting removes the LookIt callback and keeps the CLI installed. A signed-in CLI session supplies quota buckets when its state changes. LookIt stores them in `~/.lookit/antigravity-quota.json` and displays the last observation after the CLI closes.
+
+For a one-time snapshot, run `agy -p /usage --output-format json | Out-File -Encoding utf8 quota.json` in PowerShell and choose **导入额度 JSON**. The file modification time dates the sample. A new sample is required to update the measured remaining percentage after its reset deadline. Desktop-only users can copy model names and remaining percentages from Antigravity Settings into **粘贴桌面额度** and confirm the preview. The resulting snapshot records the entry time. Account login, plan changes and quota queries stay in the official client. [Official status line documentation](https://antigravity.google/docs/cli/statusline) · [Google's guidance for consumer accounts](https://discuss.ai.google.dev/t/tos-clarification-read-only-agy-p-usage-credits-from-acp-clients-or-native-quota-surface/203283)
+
 - Because web/subscription APIs don't expose reset cards or expiry dates universally, **Tier 3 Smart Local Ledger** persists user-configured expiry dates, reset card counts, refresh schedules, and manual calibration, while automatically advancing rolling/fixed refresh timers when `now >= resetsAt`!
 
 ---
@@ -213,5 +225,5 @@ d:\LookIt\
    - SQLite persistence round-trip.
    - Local Telemetry HTTP ingestion (`POST /v1/tasks/report`).
 4. Visual & UX sanity check:
-   - Works cleanly in both Tauri runtime AND standalone Vite browser preview (graceful fallback when `__TAURI_INTERNALS__` is absent, with realistic seeded data for Claude / Cursor / Codex / Antigravity so UI can be inspected & verified in browser too!).
+   - The desktop app reads its local ledger through Tauri IPC. The standalone Vite preview starts with empty task and quota lists and supports manual edits in memory.
    - Zero overlapping text, crisp tabular numbers, clean dark/light MD3 tokens, smooth 3-state transitions.

@@ -27,7 +27,7 @@ struct AppState {
     data: Arc<Mutex<Database>>,
     region: Arc<Mutex<Region>>,
     status: Arc<Mutex<TelemetryStatus>>,
-    scan_gate: Arc<tokio::sync::Mutex<()>>,
+    scan_gate: Arc<tokio::sync::Mutex<adapters::RolloutCache>>,
     app: Option<AppHandle>,
 }
 
@@ -171,29 +171,17 @@ fn set_island_position(
 }
 
 #[tauri::command]
-fn upsert_quota(state: State<'_, AppState>, mut quota: SubscriptionQuota) -> Response {
-    quota.validate()?;
-    quota.rollover(chrono::Utc::now());
-    change(&state, |data| {
-        if let Some(old) = data
-            .quotas
-            .iter_mut()
-            .find(|q| q.provider_id == quota.provider_id)
-        {
-            *old = quota;
-        } else {
-            data.quotas.push(quota);
-        }
-        Ok(())
-    })
+fn upsert_quota(state: State<'_, AppState>, quota: SubscriptionQuota) -> Response {
+    state
+        .change(|s, tx| db::upsert_manual_quota(s, tx, quota, Utc::now()))
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 fn delete_quota(state: State<'_, AppState>, provider_id: String) -> Response {
-    change(&state, |data| {
-        data.quotas.retain(|q| q.provider_id != provider_id);
-        Ok(())
-    })
+    state
+        .change(|s, tx| db::delete_quota(s, tx, &provider_id))
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -213,11 +201,14 @@ fn update_settings(
     window: WebviewWindow,
     mut settings: LookItSettings,
 ) -> Response {
-    change_window_settings(&state, &window, false, |data, _| {
+    change_window_settings(&state, &window, false, |data, tx| {
         if !(0..=200).contains(&settings.offset_y) {
             return Err(Error::Invalid("垂直偏移须在 0–200 px 之间".into()));
         }
         settings.auth_token.clone_from(&data.settings.auth_token);
+        if !data.settings.local_scanner_enabled && settings.local_scanner_enabled {
+            tx.execute("DELETE FROM dismissed_quotas", [])?;
+        }
         data.settings = settings;
         Ok(())
     })
@@ -248,19 +239,6 @@ fn dismiss_task(state: State<'_, AppState>, id: String) -> Response {
     state
         .change(|data, tx| db::dismiss(data, tx, &id, Utc::now()))
         .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-fn reset_demo_data(state: State<'_, AppState>, window: WebviewWindow) -> Response {
-    change_window_settings(&state, &window, true, |data, tx| {
-        let mut seed = Snapshot::demo(Utc::now());
-        seed.settings
-            .auth_token
-            .clone_from(&data.settings.auth_token);
-        tx.execute("DELETE FROM dismissed_tasks", [])?;
-        *data = seed;
-        Ok(())
-    })
 }
 
 #[tauri::command]
@@ -301,10 +279,118 @@ fn tray_action(app: &AppHandle, id: &str) {
     }
 }
 
+#[tauri::command]
+fn antigravity_statusline_connection(
+    connect: bool,
+) -> Result<adapters::antigravity_setup::Connection, String> {
+    use adapters::antigravity_setup::{statusline_connection, Action};
+    statusline_connection(if connect {
+        Action::Connect
+    } else {
+        Action::Inspect
+    })
+}
+
+#[tauri::command]
+fn antigravity_cli_status() -> Result<adapters::antigravity_cli::Status, String> {
+    adapters::antigravity_cli::status()
+}
+
+#[tauri::command]
+async fn setup_antigravity_cli() -> Result<adapters::antigravity_setup::Connection, String> {
+    tauri::async_runtime::spawn_blocking(adapters::antigravity_cli::setup)
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn open_antigravity_cli() -> Result<(), String> {
+    adapters::antigravity_cli::launch()
+}
+
+#[tauri::command]
+fn disconnect_antigravity_cli() -> Result<adapters::antigravity_setup::Connection, String> {
+    adapters::antigravity_setup::statusline_connection(
+        adapters::antigravity_setup::Action::Disconnect,
+    )
+}
+
+#[tauri::command]
+fn import_antigravity_quota(
+    state: State<'_, AppState>,
+    input: adapters::antigravity_quota::Import,
+) -> Response {
+    let mut sample = input.sample(Utc::now())?;
+    state
+        .change(|s, _| {
+            let q = s
+                .quotas
+                .iter_mut()
+                .find(|q| q.provider_id == "antigravity")
+                .ok_or(Error::Missing("找不到 Antigravity"))?;
+            if q.last_synced_at.is_some() && q.last_synced_at >= sample.last_synced_at {
+                return Err(Error::Invalid("已保留时间相同或更新的额度记录".into()));
+            }
+            if sample.plan == "本地已检测" {
+                sample.plan.clone_from(&q.plan);
+            }
+            adapters::merge_quota(q, sample);
+            Ok(())
+        })
+        .map_err(|e| e.to_string())
+}
+
 pub fn run() {
+    use adapters::antigravity_setup::{Action, Connection};
+    let option = std::env::args_os().nth(1);
+    match option.as_deref().and_then(|s| s.to_str()) {
+        Some("--setup-antigravity-cli") => {
+            std::process::exit(match adapters::antigravity_cli::setup() {
+                Ok(Connection::Connected) => 0,
+                Ok(Connection::Custom | Connection::Disabled) => 2,
+                _ => 1,
+            });
+        }
+        Some("--disconnect-antigravity-cli") => {
+            std::process::exit(if disconnect_antigravity_cli().is_ok() {
+                0
+            } else {
+                1
+            });
+        }
+        Some("--open-antigravity-cli") => {
+            std::process::exit(if open_antigravity_cli().is_ok() { 0 } else { 1 });
+        }
+        _ => (),
+    }
+    if std::env::args_os().nth(1).as_deref()
+        == Some(std::ffi::OsStr::new("--connect-antigravity-statusline"))
+    {
+        match adapters::antigravity_setup::statusline_connection(Action::Connect) {
+            Ok(state) => println!("{state:?}"),
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+    if std::env::args_os().nth(1).as_deref()
+        == Some(std::ffi::OsStr::new("--antigravity-statusline"))
+    {
+        println!(
+            "{}",
+            adapters::antigravity_quota::statusline().unwrap_or_else(|| "Antigravity".into())
+        );
+        return;
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .setup(move |app| {
+            #[cfg(windows)]
+            if let Err(error) = adapters::antigravity_setup::statusline_connection(Action::Repair) {
+                eprintln!("Antigravity status line: {error}");
+            }
             let window = app
                 .get_webview_window("main")
                 .ok_or("Missing main window")?;
@@ -368,12 +454,17 @@ pub fn run() {
             set_island_position,
             list_monitors,
             upsert_quota,
+            import_antigravity_quota,
+            antigravity_statusline_connection,
+            antigravity_cli_status,
+            setup_antigravity_cli,
+            open_antigravity_cli,
+            disconnect_antigravity_cli,
             delete_quota,
             use_reset_card,
             update_settings,
             acknowledge_task,
             dismiss_task,
-            reset_demo_data,
             get_telemetry_status,
             scan_local_agents_now,
             send_test_telemetry_task

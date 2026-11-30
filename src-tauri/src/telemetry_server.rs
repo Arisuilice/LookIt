@@ -1,6 +1,6 @@
 use crate::{
     db::{self, Error},
-    models::{AgentTask, Snapshot, Source, TaskOrigin, TaskStatus},
+    models::{AgentTask, Cadence, QuotaWindow, Snapshot, Source, TaskOrigin, TaskStatus},
     AppState,
 };
 use axum::{
@@ -11,7 +11,7 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, Datelike, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{net::Ipv4Addr, time::Duration};
@@ -189,6 +189,7 @@ async fn report_task(
         let started_at = old.as_ref().map_or(now, |t| t.started_at);
         let terminal = matches!(r.status, TaskStatus::Completed | TaskStatus::Failed);
         let task = AgentTask {
+            status_reported: false,
             id,
             agent_name: r
                 .agent_name
@@ -221,14 +222,37 @@ async fn report_task(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct QuotaUpdate {
+    #[serde(alias = "provider_id")]
     provider_id: String,
+    #[serde(alias = "window_id")]
     window_id: Option<String>,
+    #[serde(alias = "window_label")]
+    window_label: Option<String>,
+    cadence: Option<Cadence>,
+    #[serde(alias = "period_hours")]
+    period_hours: Option<u32>,
     remaining: Option<u8>,
+    #[serde(alias = "resets_at")]
     resets_at: Option<DateTime<Utc>>,
+    #[serde(alias = "burn_rate")]
     burn_rate: Option<f64>,
+    #[serde(alias = "reset_cards")]
     reset_cards: Option<u32>,
-    expires_on: Option<NaiveDate>,
+    #[serde(default, alias = "expires_on", deserialize_with = "nullable_patch")]
+    expires_on: Option<Option<NaiveDate>>,
+    #[serde(default, alias = "auto_renew", deserialize_with = "nullable_patch")]
+    auto_renew: Option<Option<bool>>,
+    #[serde(default, alias = "status_note", deserialize_with = "nullable_patch")]
+    status_note: Option<Option<String>>,
+    plan: Option<String>,
     source: Option<Source>,
+}
+
+// Omitted fields leave the ledger alone. Explicit null clears an optional value.
+fn nullable_patch<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Option<T>>, D::Error> {
+    Option::<T>::deserialize(d).map(Some)
 }
 
 async fn update_quota(
@@ -241,16 +265,53 @@ async fn update_quota(
             .iter_mut()
             .find(|q| q.provider_id == p.provider_id)
             .ok_or(Error::Missing("Unknown provider"))?;
-        let w = match p.window_id {
-            Some(id) => q.windows.iter_mut().find(|w| w.id == id),
-            None => q.windows.first_mut(),
+        let now = Utc::now();
+        if q.windows.is_empty() && p.remaining.is_some() {
+            let cadence = p.cadence.clone().unwrap_or(Cadence::Rolling);
+            let hours = match cadence {
+                Cadence::Daily => Some(24),
+                Cadence::Weekly => Some(168),
+                Cadence::Rolling | Cadence::Monthly => None,
+            };
+            q.windows.push(QuotaWindow {
+                id: p.window_id.clone().unwrap_or_else(|| "main".into()),
+                label: "上报额度".into(),
+                cadence,
+                remaining: p.remaining.unwrap_or_default(),
+                period_hours: hours,
+                billing_day: p.resets_at.unwrap_or(now).day(),
+                resets_at: p.resets_at,
+            });
+            q.status_note = None;
         }
-        .ok_or(Error::Missing("Unknown quota window"))?;
-        if let Some(n) = p.remaining {
-            w.remaining = n;
-        }
-        if let Some(at) = p.resets_at {
-            w.resets_at = at;
+        if p.window_id.is_some()
+            || p.remaining.is_some()
+            || p.resets_at.is_some()
+            || p.window_label.is_some()
+            || p.cadence.is_some()
+            || p.period_hours.is_some()
+        {
+            let w = match &p.window_id {
+                Some(id) => q.windows.iter_mut().find(|w| w.id == *id),
+                None => q.windows.first_mut(),
+            }
+            .ok_or(Error::Missing("Unknown quota window"))?;
+            if let Some(n) = p.remaining {
+                w.remaining = n;
+            }
+            if let Some(at) = p.resets_at {
+                w.resets_at = Some(at);
+                w.billing_day = at.day();
+            }
+            if let Some(label) = p.window_label {
+                w.label = label;
+            }
+            if let Some(cadence) = p.cadence {
+                w.cadence = cadence;
+            }
+            if let Some(hours) = p.period_hours {
+                w.period_hours = Some(hours);
+            }
         }
         if let Some(rate) = p.burn_rate {
             if rate < 0.0 {
@@ -263,10 +324,21 @@ async fn update_quota(
         }
         if let Some(date) = p.expires_on {
             q.expires_on = date;
+            q.manual_expiry = p.source == Some(Source::Manual) && date.is_some();
         }
+        if let Some(plan) = p.plan {
+            q.plan = plan;
+        }
+        if let Some(renew) = p.auto_renew {
+            q.auto_renew = renew;
+        }
+        if let Some(note) = p.status_note {
+            q.status_note = note;
+        }
+        q.last_synced_at = Some(now);
         q.source = p.source.unwrap_or(Source::Live);
         q.validate().map_err(Error::Invalid)?;
-        q.rollover(Utc::now());
+        q.rollover(now);
         Ok(())
     })
     .await?;
@@ -319,6 +391,7 @@ pub async fn send_test(state: &AppState) -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::db::Database;
+    use crate::models::{fixtures::quota, SubscriptionQuota};
     use tempfile::TempDir;
 
     struct Server {
@@ -330,9 +403,14 @@ mod tests {
     }
 
     impl Server {
-        async fn start() -> Self {
+        async fn start(quotas: Vec<SubscriptionQuota>) -> Self {
             let dir = tempfile::tempdir().unwrap();
-            let db = Database::open(&dir.path().join("lookit.db")).unwrap();
+            let mut db = Database::open(&dir.path().join("lookit.db")).unwrap();
+            db.change(Utc::now(), |s, _| {
+                s.quotas = quotas;
+                Ok(())
+            })
+            .unwrap();
             let token = db.snapshot.settings.auth_token.clone();
             let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
             let url = format!("http://{}/v1", listener.local_addr().unwrap());
@@ -372,7 +450,7 @@ mod tests {
 
     #[tokio::test]
     async fn health_public_state_redaction_and_auth_on_every_route() {
-        let s = Server::start().await;
+        let s = Server::start(vec![]).await;
         let health = s
             .client
             .get(format!("{}/health", s.url))
@@ -417,7 +495,7 @@ mod tests {
 
     #[tokio::test]
     async fn report_defaults_updates_and_rejections_persist_atomically() {
-        let s = Server::start().await;
+        let s = Server::start(vec![]).await;
         let report = s.post("tasks/report", json!({"title":" Run tests "})).await;
         assert_eq!(report.status(), 200);
         let response = report.json::<Value>().await.unwrap();
@@ -455,7 +533,7 @@ mod tests {
 
     #[tokio::test]
     async fn quota_update_targets_window_and_persists_all_fields() {
-        let s = Server::start().await;
+        let s = Server::start(vec![quota("claude", Utc::now())]).await;
         let resets_at = Utc::now() + chrono::Duration::hours(2);
         let patch = json!({"providerId":"claude","windowId":"week","remaining":41,"resetsAt":resets_at,"burnRate":1.5,"resetCards":3,"expiresOn":"2030-01-12"});
         assert_eq!(s.post("quotas/update", patch).await.status(), 200);
@@ -464,10 +542,10 @@ mod tests {
         assert_eq!(q.source, Source::Live);
         assert_eq!(q.windows[0].remaining, 38);
         assert_eq!(q.windows[1].remaining, 41);
-        assert_eq!(q.windows[1].resets_at, resets_at);
+        assert_eq!(q.windows[1].resets_at, Some(resets_at));
         assert_eq!(q.burn_rate, Some(1.5));
         assert_eq!(q.reset_cards, 3);
-        assert_eq!(q.expires_on.to_string(), "2030-01-12");
+        assert_eq!(q.expires_on.unwrap().to_string(), "2030-01-12");
         for (payload, code) in [
             (json!({"providerId":"claude","remaining":101}), 400),
             (json!({"providerId":"claude","resetCards":4}), 400),
@@ -492,8 +570,81 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn telemetry_enriches_detected_providers_and_distinguishes_missing_from_null() {
+        let mut detected = quota("cursor", Utc::now());
+        detected.windows.clear();
+        detected.reset_cards = 0;
+        detected.reset_card_limit = 0;
+        detected.source = Source::Detected;
+        let server = Server::start(vec![detected]).await;
+        let cursor = || {
+            server
+                .stored()
+                .quotas
+                .into_iter()
+                .find(|q| q.provider_id == "cursor")
+                .unwrap()
+        };
+        assert_eq!(
+            server
+                .post(
+                    "quotas/update",
+                    json!({"provider_id":"cursor", "plan":"Business",
+            "expires_on":"2030-02-03","auto_renew":true,"status_note":"active"})
+                )
+                .await
+                .status(),
+            200
+        );
+        let q = cursor();
+        assert!(q.windows.is_empty());
+        assert_eq!(q.plan, "Business");
+        assert_eq!(q.auto_renew, Some(true));
+        assert_eq!(q.status_note.as_deref(), Some("active"));
+        assert_eq!(
+            server
+                .post(
+                    "quotas/update",
+                    json!({"providerId":"cursor","window_id":"week","remaining":0,
+            "window_label":"周额度","cadence":"weekly","period_hours":168})
+                )
+                .await
+                .status(),
+            200
+        );
+        let q = cursor();
+        assert_eq!(q.expires_on.unwrap().to_string(), "2030-02-03");
+        assert_eq!(q.windows.len(), 1);
+        let w = &q.windows[0];
+        assert_eq!(
+            (&w.id[..], &w.label[..], w.remaining, w.period_hours),
+            ("week", "周额度", 0, Some(168))
+        );
+        assert_eq!(w.cadence, Cadence::Weekly);
+        assert!(w.resets_at.is_none() && q.last_synced_at.is_some());
+        assert_eq!(
+            server
+                .post(
+                    "quotas/update",
+                    json!({"providerId":"cursor","expiresOn":null,"autoRenew":null,
+            "statusNote":null})
+                )
+                .await
+                .status(),
+            200
+        );
+        let cleared = cursor();
+        assert!(
+            cleared.expires_on.is_none()
+                && cleared.auto_renew.is_none()
+                && cleared.status_note.is_none()
+        );
+        assert_eq!(q.windows, cleared.windows);
+    }
+
+    #[tokio::test]
     async fn concurrent_reports_and_quota_updates_both_survive() {
-        let s = Server::start().await;
+        let s = Server::start(vec![quota("codex", Utc::now())]).await;
         let (task, quota) = tokio::join!(
             s.post(
                 "tasks/report",

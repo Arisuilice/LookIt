@@ -39,6 +39,9 @@ export function ProviderIcon({ id, size = 26 }: { id: string; size?: number }) {
         </g>
       )
       break
+    case 'workbuddy':
+      mark = <path d="m2 6 4.4 12L12 8l5.6 10L22 6" fill="none" stroke="currentColor" strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round" />
+      break
     case 'antigravity':
       mark = (
         <>

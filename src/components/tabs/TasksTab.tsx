@@ -44,7 +44,7 @@ export function TasksTab() {
       (filter === '需处理' && ['needs_approval', 'failed'].includes(t.status)) ||
       (filter === '运行中' && t.status === 'running') ||
       (filter === '已完成' && t.status === 'completed'),
-  )
+  ).sort((a, b) => Date.parse(b.updatedAt ?? b.startedAt) - Date.parse(a.updatedAt ?? a.startedAt))
   return (
     <div className="tab-content">
       <div className="filters" aria-label="任务状态">
@@ -73,9 +73,7 @@ export function TasksTab() {
             <div className="line">
               <ProviderIcon id={t.agentId} size={24} />
               <strong className="ellipsis">{t.agentName}</strong>
-              <small className="plan-tag">
-                {{ local: '本地检测', telemetry: 'Hook', demo: '示例' }[t.origin ?? 'demo']}
-              </small>
+              <small className="plan-tag">{t.origin === 'local' ? '本地检测' : 'Hook'}</small>
               <span className={'state-label push tone-' + statusInfo[t.status][1]}>
                 <i className="status-dot" />
                 {statusInfo[t.status][0]}
@@ -93,7 +91,7 @@ export function TasksTab() {
             <div className="line">
               <small className="ellipsis">{privacyMode ? '步骤已隐藏' : t.currentStep}</small>
               <small className="num push">
-                {t.step}/{t.totalSteps}
+                {t.totalSteps ? `${t.step}/${t.totalSteps}` : t.step ? `${t.step} 步` : null}
               </small>
             </div>
             <QuotaBar
@@ -114,7 +112,7 @@ export function TasksTab() {
               <small className="line push num">
                 <Timer size={12} />
                 {duration(
-                  (t.finishedAt ? Date.parse(t.finishedAt) : now) - Date.parse(t.startedAt),
+                  (t.finishedAt ? Date.parse(t.finishedAt) : t.status === 'idle' && t.updatedAt ? Date.parse(t.updatedAt) : now) - Date.parse(t.startedAt),
                 )}
               </small>
               {['needs_approval', 'failed'].includes(t.status) && (
