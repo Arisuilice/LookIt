@@ -1,0 +1,205 @@
+{
+  "epoch": "2025-01-01T12:00:00.000Z",
+  "quotas": [
+    {
+      "providerId": "claude",
+      "name": "Claude / Claude Code",
+      "plan": "Max 20x",
+      "autoRenew": true,
+      "resetCards": 2,
+      "resetCardLimit": 3,
+      "burnRate": 6.4,
+      "expiresOn": "2025-01-19",
+      "source": "estimated",
+      "windows": [
+        {
+          "id": "session",
+          "label": "5h 滑动窗口",
+          "cadence": "rolling",
+          "remaining": 38,
+          "resetsAt": "2025-01-01T13:42:18.000Z",
+          "periodHours": 5,
+          "billingDay": 1
+        },
+        {
+          "id": "week",
+          "label": "周额度",
+          "cadence": "weekly",
+          "remaining": 72,
+          "resetsAt": "2025-01-05T02:51:20.000Z",
+          "periodHours": 168,
+          "billingDay": 5
+        }
+      ],
+      "resetLog": [
+        {
+          "id": "claude-initial",
+          "windowId": "session",
+          "usedAt": "2024-12-31T01:10:00.000Z",
+          "previousRemaining": 12
+        }
+      ]
+    },
+    {
+      "providerId": "cursor",
+      "name": "Cursor",
+      "plan": "Pro+",
+      "autoRenew": false,
+      "resetCards": 1,
+      "resetCardLimit": 2,
+      "burnRate": 1.2,
+      "expiresOn": "2025-01-07",
+      "source": "estimated",
+      "windows": [
+        {
+          "id": "fast",
+          "label": "月度 Fast Requests",
+          "cadence": "monthly",
+          "remaining": 68,
+          "resetsAt": "2025-01-07T11:30:00.000Z",
+          "periodHours": 720,
+          "billingDay": 7
+        },
+        {
+          "id": "pool",
+          "label": "共享积分",
+          "cadence": "monthly",
+          "remaining": 84,
+          "resetsAt": "2025-01-07T11:30:00.000Z",
+          "periodHours": 720,
+          "billingDay": 7
+        }
+      ],
+      "resetLog": [
+        {
+          "id": "cursor-initial",
+          "windowId": "fast",
+          "usedAt": "2024-12-31T01:10:00.000Z",
+          "previousRemaining": 12
+        }
+      ]
+    },
+    {
+      "providerId": "codex",
+      "name": "ChatGPT / Codex",
+      "plan": "Pro",
+      "autoRenew": true,
+      "resetCards": 2,
+      "resetCardLimit": 2,
+      "burnRate": 3.8,
+      "expiresOn": "2025-01-24",
+      "source": "estimated",
+      "windows": [
+        {
+          "id": "session",
+          "label": "5h Codex 窗口",
+          "cadence": "rolling",
+          "remaining": 56,
+          "resetsAt": "2025-01-01T15:03:05.000Z",
+          "periodHours": 5,
+          "billingDay": 1
+        },
+        {
+          "id": "week",
+          "label": "周额度",
+          "cadence": "weekly",
+          "remaining": 81,
+          "resetsAt": "2025-01-06T08:28:00.000Z",
+          "periodHours": 168,
+          "billingDay": 6
+        }
+      ],
+      "resetLog": []
+    },
+    {
+      "providerId": "antigravity",
+      "name": "Antigravity",
+      "plan": "Ultra",
+      "autoRenew": true,
+      "resetCards": 3,
+      "resetCardLimit": 3,
+      "burnRate": 4.1,
+      "expiresOn": "2025-01-13",
+      "source": "estimated",
+      "windows": [
+        {
+          "id": "model",
+          "label": "模型配额窗口",
+          "cadence": "rolling",
+          "remaining": 76,
+          "resetsAt": "2025-01-01T16:18:38.000Z",
+          "periodHours": 5,
+          "billingDay": 1
+        },
+        {
+          "id": "burst",
+          "label": "每日突发额度",
+          "cadence": "daily",
+          "remaining": 92,
+          "resetsAt": "2025-01-01T20:00:00.000Z",
+          "periodHours": 24,
+          "billingDay": 1
+        }
+      ],
+      "resetLog": []
+    }
+  ],
+  "tasks": [
+    {
+      "id": "review",
+      "agentId": "claude",
+      "agentName": "Claude Code",
+      "workspace": "D:\\Work\\island-shell",
+      "title": "审阅窗口命中区域变更",
+      "currentStep": "等待确认窗口样式变更",
+      "status": "needs_approval",
+      "step": 4,
+      "totalSteps": 6,
+      "progress": 0.64,
+      "startedAt": "2025-01-01T11:39:33.000Z",
+      "finishedAt": null
+    },
+    {
+      "id": "tokens",
+      "agentId": "cursor",
+      "agentName": "Cursor Agent",
+      "workspace": "D:\\Work\\design-system",
+      "title": "同步暗色主题令牌",
+      "currentStep": "校对组件色阶",
+      "status": "running",
+      "step": 3,
+      "totalSteps": 5,
+      "progress": 0.58,
+      "startedAt": "2025-01-01T11:46:07.000Z",
+      "finishedAt": null
+    },
+    {
+      "id": "checks",
+      "agentId": "codex",
+      "agentName": "Codex CLI",
+      "workspace": "D:\\Work\\telemetry-kit",
+      "title": "运行集成测试",
+      "currentStep": "验证事件序列化",
+      "status": "running",
+      "step": 6,
+      "totalSteps": 8,
+      "progress": 0.76,
+      "startedAt": "2025-01-01T11:53:02.000Z",
+      "finishedAt": null
+    },
+    {
+      "id": "icons",
+      "agentId": "antigravity",
+      "agentName": "Antigravity",
+      "workspace": "D:\\Work\\lookit-assets",
+      "title": "导出应用图标",
+      "currentStep": "已生成全部尺寸",
+      "status": "completed",
+      "step": 4,
+      "totalSteps": 4,
+      "progress": 1,
+      "startedAt": "2025-01-01T11:16:40.000Z",
+      "finishedAt": "2025-01-01T11:30:00.000Z"
+    }
+  ]
+}

@@ -1,0 +1,59 @@
+:root,
+[data-theme='dark'] {
+  color-scheme: dark;
+  --md-surface-lowest: #0d0f13;
+  --md-surface-low: #12151b;
+  --md-surface-container: #171b23;
+  --md-surface-container-high: #1f242f;
+  --md-surface-container-highest: #282e3b;
+  --md-on-surface: #e8ecf4;
+  --md-on-surface-variant: #9aa4b6;
+  --md-outline-variant: rgba(255, 255, 255, 0.08);
+  --md-primary: #a8c7fa;
+  --md-primary-container: #1c3354;
+  --md-secondary: #d0bcff;
+  --md-secondary-container: #32284a;
+  --md-tertiary: #7bd9a8;
+  --md-tertiary-container: #163628;
+  --md-warning: #f4c26b;
+  --md-warning-container: #3d2e14;
+  --md-error: #f28b82;
+  --md-error-container: #451c1b;
+  --brand-mark: #bbc5ff;
+  --provider-claude: #e4a589;
+  --provider-cursor: #dce3ec;
+  --provider-codex: #a5d8c9;
+  --provider-antigravity: #c2b3ef;
+  --divider: rgba(255, 255, 255, 0.12);
+  --font-ui:
+    'Inter', 'Segoe UI Variable', 'HarmonyOS Sans SC', 'Microsoft YaHei UI', system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', 'Cascadia Mono', ui-monospace, monospace;
+  --ease-emphasized: cubic-bezier(0.05, 0.7, 0.1, 1);
+}
+[data-theme='light'] {
+  color-scheme: light;
+  --md-surface-lowest: #f8fafd;
+  --md-surface-low: #f3f6fa;
+  --md-surface-container: #eff3f8;
+  --md-surface-container-high: #e3e9f2;
+  --md-surface-container-highest: #d6dfec;
+  --md-on-surface: #181c24;
+  --md-on-surface-variant: #4f5a6d;
+  --md-outline-variant: rgba(29, 49, 80, 0.12);
+  --md-primary: #1a56b8;
+  --md-primary-container: #d8e6ff;
+  --md-secondary: #604392;
+  --md-secondary-container: #ebe0fc;
+  --md-tertiary: #206748;
+  --md-tertiary-container: #cdeddd;
+  --md-warning: #815413;
+  --md-warning-container: #fae8c9;
+  --md-error: #a1312d;
+  --md-error-container: #ffe1dd;
+  --brand-mark: #5367ae;
+  --provider-claude: #934a26;
+  --provider-cursor: #344351;
+  --provider-codex: #256b57;
+  --provider-antigravity: #60468d;
+  --divider: rgba(27, 41, 63, 0.15);
+}
