@@ -1,28 +1,43 @@
 import { useState } from 'react'
-import { Check, ChevronDown, FolderClosed, Terminal, Timer, X } from 'lucide-react'
+import { Check, ChevronDown, FolderClosed, ScanLine, Send, Terminal, Timer, X } from 'lucide-react'
 import { useLookItStore } from '../../store/useLookItStore'
 import { useCountdownTick } from '../../hooks/useCountdownTick'
 import { duration, statusInfo, workspaceName } from '../../lib/quota'
 import { ProviderIcon } from '../common/ProviderIcon'
 import { QuotaBar } from '../common/QuotaBar'
 import { CopyButton } from '../common/CopyButton'
+import { TelemetryIndicator } from '../common/TelemetryIndicator'
+import { isDesktop } from '../../lib/tauriBridge'
 
 const endpoint = 'http://127.0.0.1:19820/v1/tasks/report'
-const example = JSON.stringify({
-  id: 'test-run',
-  agentId: 'codex',
-  agentName: 'Codex CLI',
-  workspace: 'lookit',
-  title: 'Run tests',
-  currentStep: 'Checking models',
-  status: 'running',
-  progress: 0.5,
-})
+const clients = ['PowerShell', 'Claude Code', 'Codex'] as const
+type Client = (typeof clients)[number]
+function example(client: Client, token: string) {
+  const post = `Invoke-RestMethod -Method Post -Uri '${endpoint}' -Headers @{ Authorization = 'Bearer ${token}' } -ContentType 'application/json'`
+  if (client === 'PowerShell') return post + ` -Body '{"title":"Run tests","status":"running"}'`
+  const agent = client === 'Codex' ? 'codex' : 'claude'
+  const body = `@{ id = ('${agent}-' + ([Console]::In.ReadToEnd() | ConvertFrom-Json).session_id); agentId = '${agent}'; title = '${client} turn completed'; status = 'completed'; progress = 1 }`
+  const command = `powershell.exe -NoProfile -NonInteractive -Command "${post} -TimeoutSec 3 -Body (ConvertTo-Json -Compress -InputObject ${body}) | Out-Null"`
+  return JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: 'command', command }] }] } }, null, 2)
+}
 
 export function TasksTab() {
-  const { tasks, privacyMode, acknowledgeTask, dismissTask } = useLookItStore()
+  const {
+    tasks,
+    privacyMode,
+    acknowledgeTask,
+    dismissTask,
+    scanLocalNow,
+    telemetryStatus,
+    sendTestTelemetryTask,
+    settings,
+  } = useLookItStore()
   const now = useCountdownTick()
   const [filter, setFilter] = useState('全部')
+  const [client, setClient] = useState<Client>('PowerShell')
+  const [scanning, setScanning] = useState(false)
+  const [sending, setSending] = useState(false)
+  const [feedback, setFeedback] = useState('')
   const filtered = tasks.filter(
     (t) =>
       filter === '全部' ||
@@ -30,12 +45,6 @@ export function TasksTab() {
       (filter === '运行中' && t.status === 'running') ||
       (filter === '已完成' && t.status === 'completed'),
   )
-  const snippet =
-    "Invoke-RestMethod -Method Post -Uri '" +
-    endpoint +
-    "' -ContentType 'application/json' -Body '" +
-    example +
-    "'"
   return (
     <div className="tab-content">
       <div className="filters" aria-label="任务状态">
@@ -44,13 +53,29 @@ export function TasksTab() {
             {f}
           </button>
         ))}
+        <button
+          className="icon-btn scan-btn push"
+          disabled={!isDesktop || scanning}
+          aria-label="立即扫描本地 Agent"
+          title={isDesktop ? '立即扫描本地 Agent' : '本地扫描需要桌面版'}
+          onClick={async () => {
+            setScanning(true)
+            await scanLocalNow()
+            setScanning(false)
+          }}
+        >
+          <ScanLine />
+        </button>
       </div>
       <div className="card-list">
         {filtered.map((t) => (
           <article className="tonal-card task-card" key={t.id}>
             <div className="line">
               <ProviderIcon id={t.agentId} size={24} />
-              <strong>{t.agentName}</strong>
+              <strong className="ellipsis">{t.agentName}</strong>
+              <small className="plan-tag">
+                {{ local: '本地检测', telemetry: 'Hook', demo: '示例' }[t.origin ?? 'demo']}
+              </small>
               <span className={'state-label push tone-' + statusInfo[t.status][1]}>
                 <i className="status-dot" />
                 {statusInfo[t.status][0]}
@@ -77,11 +102,15 @@ export function TasksTab() {
               label="任务进度"
             />
             <div className="task-footer">
-              <span className="workspace">
-                <FolderClosed size={12} />
-                {privacyMode ? '私密工作区' : workspaceName(t.workspace)}
-              </span>
-              {!privacyMode && <CopyButton text={t.workspace} label="复制工作区路径" />}
+              {t.workspace && (
+                <span className="workspace">
+                  <FolderClosed size={12} />
+                  {privacyMode ? '私密工作区' : workspaceName(t.workspace)}
+                </span>
+              )}
+              {t.workspace && !privacyMode && (
+                <CopyButton text={t.workspace} label="复制工作区路径" />
+              )}
               <small className="line push num">
                 <Timer size={12} />
                 {duration(
@@ -106,16 +135,46 @@ export function TasksTab() {
           <ChevronDown size={14} className="push" />
         </summary>
         <div>
-          <small>本地接入协议 · 服务将在后续阶段启用</small>
           <div className="line">
-            <code>{endpoint}</code>
-            <CopyButton text={endpoint} label="复制接入地址" />
+            <TelemetryIndicator />
+            <button
+              className="text-btn push"
+              disabled={sending || !telemetryStatus.listening}
+              onClick={async () => {
+                setSending(true)
+                setFeedback('')
+                if (await sendTestTelemetryTask()) setFeedback('测试任务已送达')
+                setSending(false)
+              }}
+            >
+              <Send size={12} />
+              发送测试任务
+            </button>
           </div>
-          <div className="line">
-            <small>PowerShell 示例</small>
-            <CopyButton text={snippet} label="复制 Hook 示例" />
+          <span role="status">{feedback}</span>
+          <div className="line hook-example">
+            <select
+              aria-label="接入示例"
+              value={client}
+              onChange={(e) => setClient(e.target.value as Client)}
+            >
+              {clients.map((name) => (
+                <option key={name}>{name}</option>
+              ))}
+            </select>
+            {client !== 'PowerShell' && (
+              <code>
+                {client === 'Codex' ? '~/.codex/hooks.json' : '.claude/settings.local.json'}
+              </code>
+            )}
+            <span className="push">
+              <CopyButton
+                text={example(client, settings.authToken)}
+                label={`复制 ${client} 示例（含令牌）`}
+              />
+            </span>
           </div>
-          <pre>{snippet}</pre>
+          <pre>{example(client, '••••')}</pre>
         </div>
       </details>
     </div>

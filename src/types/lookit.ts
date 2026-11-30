@@ -32,7 +32,9 @@ export interface SubscriptionQuota {
 }
 export interface AgentTask {
   id: string
-  agentId: ProviderId
+  agentId: string
+  origin?: 'demo' | 'telemetry' | 'local'
+  updatedAt?: string
   agentName: string
   workspace: string
   title: string
@@ -52,12 +54,21 @@ export interface LookItSettings {
   theme: 'dark' | 'light'
   privacyMode: boolean
   fullscreenAutoHide: boolean
+  localScannerEnabled: boolean
   authToken: string
 }
 export interface Snapshot {
+  revision?: number
   quotas: SubscriptionQuota[]
   tasks: AgentTask[]
   settings: LookItSettings
+}
+export interface TelemetryStatus {
+  listening: boolean
+  port: number
+  error: string | null
+  detectedAgents: string[]
+  lastScanAt: string | null
 }
 export interface HitRect {
   x: number

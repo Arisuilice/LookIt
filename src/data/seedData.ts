@@ -17,6 +17,8 @@ export function createSeed(now = Date.now()): Snapshot {
   for (const task of tasks) {
     task.startedAt = shift(task.startedAt)
     if (task.finishedAt) task.finishedAt = shift(task.finishedAt)
+    task.origin = 'demo'
+    task.updatedAt = task.finishedAt ?? task.startedAt
   }
   return {
     quotas,
@@ -29,6 +31,7 @@ export function createSeed(now = Date.now()): Snapshot {
       theme: 'dark',
       privacyMode: false,
       fullscreenAutoHide: true,
+      localScannerEnabled: true,
       authToken: crypto.randomUUID(),
     },
   }

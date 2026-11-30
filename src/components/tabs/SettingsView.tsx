@@ -3,6 +3,14 @@ import { ChevronLeft, Monitor, RotateCcw } from 'lucide-react'
 import { command } from '../../lib/tauriBridge'
 import { useLookItStore } from '../../store/useLookItStore'
 import { CopyButton } from '../common/CopyButton'
+import { TelemetryIndicator } from '../common/TelemetryIndicator'
+
+const agentNames: Record<string, string> = {
+  claude: 'Claude',
+  cursor: 'Cursor',
+  codex: 'Codex',
+  antigravity: 'Antigravity',
+}
 
 function Switch({ label, value, change }: { label: string; value: boolean; change: () => void }) {
   return (
@@ -16,7 +24,13 @@ function Switch({ label, value, change }: { label: string; value: boolean; chang
 }
 
 export function SettingsView() {
-  const { settings: s, updateSettings, resetDemo, toggleSettings } = useLookItStore()
+  const {
+    settings: s,
+    updateSettings,
+    resetDemo,
+    toggleSettings,
+    telemetryStatus,
+  } = useLookItStore()
   const [monitors, setMonitors] = useState<string[]>([])
   const [confirm, setConfirm] = useState(false)
   const [offset, setOffset] = useState(String(s.offsetY))
@@ -129,8 +143,28 @@ export function SettingsView() {
         <div className="setting-line">
           全局快捷键<kbd>Alt + L</kbd>
         </div>
+        <Switch
+          label="自动检测本地 Agent 活动"
+          value={s.localScannerEnabled}
+          change={() => void updateSettings({ localScannerEnabled: !s.localScannerEnabled })}
+        />
         <div className="setting-line">
-          本地遥测端口<code>19820</code>
+          本机环境
+          <span className="agent-pills">
+            {telemetryStatus.detectedAgents.length ? (
+              telemetryStatus.detectedAgents.map((id) => (
+                <small className="plan-tag" key={id}>
+                  {agentNames[id] ?? id}
+                </small>
+              ))
+            ) : (
+              <small>{telemetryStatus.lastScanAt ? '未发现' : '尚未扫描'}</small>
+            )}
+          </span>
+        </div>
+        <div className="setting-line">
+          本地遥测
+          <TelemetryIndicator />
         </div>
         <div className="setting-line">
           本地认证令牌

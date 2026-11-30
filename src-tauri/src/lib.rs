@@ -1,7 +1,13 @@
+mod adapters;
+mod db;
 mod models;
+mod telemetry_server;
 mod window_win;
 
+use chrono::Utc;
+use db::{Database, Error};
 use models::{AgentTask, HitRect, LookItSettings, Snapshot, SubscriptionQuota, TaskStatus};
+use rusqlite::Transaction;
 use std::sync::{Arc, Mutex};
 use tauri::{
     menu::{Menu, MenuItem},
@@ -9,24 +15,67 @@ use tauri::{
     AppHandle, Emitter, Manager, State, WebviewWindow,
 };
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
+use telemetry_server::TelemetryStatus;
 
 #[derive(Default, Clone, Copy)]
 pub(crate) struct Region {
     rect: HitRect,
     expanded: bool,
 }
+#[derive(Clone)]
 struct AppState {
-    data: Mutex<Snapshot>,
+    data: Arc<Mutex<Database>>,
     region: Arc<Mutex<Region>>,
+    status: Arc<Mutex<TelemetryStatus>>,
+    scan_gate: Arc<tokio::sync::Mutex<()>>,
+    app: Option<AppHandle>,
 }
 
 type Response = Result<Snapshot, String>;
 
+impl AppState {
+    fn new(db: Database, app: Option<AppHandle>) -> Self {
+        Self {
+            data: Arc::new(Mutex::new(db)),
+            app,
+            region: Default::default(),
+            status: Default::default(),
+            scan_gate: Default::default(),
+        }
+    }
+
+    fn change(
+        &self,
+        edit: impl FnOnce(&mut Snapshot, &Transaction) -> db::Result<()>,
+    ) -> db::Result<Snapshot> {
+        let mut db = self
+            .data
+            .lock()
+            .map_err(|e| Error::Internal(e.to_string()))?;
+        let changed = db.change(Utc::now(), edit)?;
+        let snapshot = db.snapshot.clone();
+        drop(db);
+        if changed {
+            if let Some(app) = &self.app {
+                let _ = app.emit("lookit://state-updated", &snapshot);
+            }
+        }
+        Ok(snapshot)
+    }
+
+    fn update_status(&self, edit: impl FnOnce(&mut TelemetryStatus)) {
+        let mut status = self.status.lock().unwrap_or_else(|e| e.into_inner());
+        edit(&mut status);
+        if let Some(app) = &self.app {
+            let _ = app.emit("lookit://telemetry-status", &*status);
+        }
+    }
+}
+
 fn change(state: &AppState, apply: impl FnOnce(&mut Snapshot) -> Result<(), String>) -> Response {
-    let mut data = state.data.lock().map_err(|e| e.to_string())?;
-    data.rollover(chrono::Utc::now());
-    apply(&mut data)?;
-    Ok(data.clone())
+    state
+        .change(|data, _| apply(data).map_err(Error::Invalid))
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -76,6 +125,35 @@ fn apply_position(window: &WebviewWindow, settings: &LookItSettings) -> Result<(
     }
 }
 
+fn change_window_settings(
+    state: &AppState,
+    window: &WebviewWindow,
+    reposition: bool,
+    edit: impl FnOnce(&mut Snapshot, &Transaction) -> db::Result<()>,
+) -> Response {
+    let mut previous_position = None;
+    let result = state.change(|snapshot, tx| {
+        let previous = snapshot.settings.clone();
+        edit(snapshot, tx)?;
+        let next = &snapshot.settings;
+        if reposition
+            || (next.anchor != previous.anchor
+                || next.monitor != previous.monitor
+                || next.offset_y != previous.offset_y)
+        {
+            previous_position = Some(previous);
+            apply_position(window, next).map_err(Error::Internal)?;
+        }
+        Ok(())
+    });
+    if result.is_err() {
+        if let Some(previous) = previous_position {
+            apply_position(window, &previous)?;
+        }
+    }
+    result.map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 fn set_island_position(
     state: State<'_, AppState>,
@@ -84,13 +162,10 @@ fn set_island_position(
     offset_y: i32,
     monitor: Option<String>,
 ) -> Response {
-    change(&state, |data| {
-        let mut settings = data.settings.clone();
-        settings.anchor = anchor;
-        settings.offset_y = offset_y.clamp(0, 200);
-        settings.monitor = monitor.unwrap_or_else(|| "primary".into());
-        apply_position(&window, &settings)?;
-        data.settings = settings;
+    change_window_settings(&state, &window, true, |data, _| {
+        data.settings.anchor = anchor;
+        data.settings.offset_y = offset_y.clamp(0, 200);
+        data.settings.monitor = monitor.unwrap_or_else(|| "primary".into());
         Ok(())
     })
 }
@@ -136,18 +211,13 @@ fn use_reset_card(state: State<'_, AppState>, provider_id: String, window_id: St
 fn update_settings(
     state: State<'_, AppState>,
     window: WebviewWindow,
-    settings: LookItSettings,
+    mut settings: LookItSettings,
 ) -> Response {
-    change(&state, |data| {
+    change_window_settings(&state, &window, false, |data, _| {
         if !(0..=200).contains(&settings.offset_y) {
-            return Err("垂直偏移须在 0–200 px 之间".into());
+            return Err(Error::Invalid("垂直偏移须在 0–200 px 之间".into()));
         }
-        if settings.anchor != data.settings.anchor
-            || settings.monitor != data.settings.monitor
-            || settings.offset_y != data.settings.offset_y
-        {
-            apply_position(&window, &settings)?;
-        }
+        settings.auth_token.clone_from(&data.settings.auth_token);
         data.settings = settings;
         Ok(())
     })
@@ -166,7 +236,8 @@ fn acknowledge_task(state: State<'_, AppState>, id: String) -> Response {
             task.current_step = "已手动解决".into();
             task.step = task.total_steps;
             task.progress = Some(1.0);
-            task.finished_at = Some(chrono::Utc::now());
+            task.updated_at = Utc::now();
+            task.finished_at = Some(task.updated_at);
         }
         Ok(())
     })
@@ -174,20 +245,44 @@ fn acknowledge_task(state: State<'_, AppState>, id: String) -> Response {
 
 #[tauri::command]
 fn dismiss_task(state: State<'_, AppState>, id: String) -> Response {
-    change(&state, |data| {
-        data.tasks.retain(|t| t.id != id);
+    state
+        .change(|data, tx| db::dismiss(data, tx, &id, Utc::now()))
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn reset_demo_data(state: State<'_, AppState>, window: WebviewWindow) -> Response {
+    change_window_settings(&state, &window, true, |data, tx| {
+        let mut seed = Snapshot::demo(Utc::now());
+        seed.settings
+            .auth_token
+            .clone_from(&data.settings.auth_token);
+        tx.execute("DELETE FROM dismissed_tasks", [])?;
+        *data = seed;
         Ok(())
     })
 }
 
 #[tauri::command]
-fn reset_demo_data(state: State<'_, AppState>, window: WebviewWindow) -> Response {
-    change(&state, |data| {
-        let seed = Snapshot::demo(chrono::Utc::now());
-        apply_position(&window, &seed.settings)?;
-        *data = seed;
-        Ok(())
-    })
+fn get_telemetry_status(state: State<'_, AppState>) -> TelemetryStatus {
+    state
+        .status
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+#[tauri::command]
+async fn scan_local_agents_now(state: State<'_, AppState>) -> Result<TelemetryStatus, String> {
+    adapters::scan(state.inner().clone(), true)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(get_telemetry_status(state))
+}
+
+#[tauri::command]
+async fn send_test_telemetry_task(state: State<'_, AppState>) -> Result<(), String> {
+    telemetry_server::send_test(&state).await
 }
 
 fn tray_action(app: &AppHandle, id: &str) {
@@ -207,19 +302,36 @@ fn tray_action(app: &AppHandle, id: &str) {
 }
 
 pub fn run() {
-    let region = Arc::new(Mutex::new(Region::default()));
     tauri::Builder::default()
-        .manage(AppState {
-            data: Mutex::new(Snapshot::demo(chrono::Utc::now())),
-            region: region.clone(),
-        })
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .setup(move |app| {
             let window = app
                 .get_webview_window("main")
                 .ok_or("Missing main window")?;
             window_win::apply_island_window_styles(&window)?;
-            window_win::position_window(&window, "center", 8)?;
+            let fallback = std::path::Path::new(".lookit/lookit.db");
+            let db = match app.path().app_data_dir() {
+                Ok(dir) => match Database::open(&dir.join("lookit.db")) {
+                    Err(Error::Io(_)) => Database::open(fallback),
+                    Err(Error::Storage(ref e))
+                        if matches!(
+                            e.sqlite_error_code(),
+                            Some(
+                                rusqlite::ErrorCode::CannotOpen
+                                    | rusqlite::ErrorCode::ReadOnly
+                                    | rusqlite::ErrorCode::PermissionDenied
+                            )
+                        ) =>
+                    {
+                        Database::open(fallback)
+                    }
+                    result => result,
+                },
+                Err(_) => Database::open(fallback),
+            }?;
+            apply_position(&window, &db.snapshot.settings)?;
+            let state = AppState::new(db, Some(app.handle().clone()));
+            app.manage(state.clone());
             let toggle = MenuItem::with_id(app, "expand", "展开/收起 (Alt+L)", true, None::<&str>)?;
             let privacy = MenuItem::with_id(app, "privacy", "隐私模式", true, None::<&str>)?;
             let position = MenuItem::with_id(app, "position", "重置位置", true, None::<&str>)?;
@@ -231,15 +343,22 @@ pub fn run() {
                 .menu(&menu)
                 .on_menu_event(|app, event| tray_action(app, event.id.as_ref()))
                 .build(app)?;
-            app.global_shortcut().on_shortcut(
+            if let Err(error) = app.global_shortcut().on_shortcut(
                 Shortcut::new(Some(Modifiers::ALT), Code::KeyL),
                 |app, _, event| {
                     if event.state == ShortcutState::Pressed {
                         tray_action(app, "expand");
                     }
                 },
-            )?;
-            window_win::start_hit_test_and_fullscreen_loop(app.handle().clone(), region);
+            ) {
+                eprintln!("Alt+L unavailable: {error}");
+            }
+            window_win::start_hit_test_and_fullscreen_loop(
+                app.handle().clone(),
+                state.region.clone(),
+            );
+            tauri::async_runtime::spawn(telemetry_server::serve(state.clone()));
+            tauri::async_runtime::spawn(adapters::run(state));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -254,7 +373,10 @@ pub fn run() {
             update_settings,
             acknowledge_task,
             dismiss_task,
-            reset_demo_data
+            reset_demo_data,
+            get_telemetry_status,
+            scan_local_agents_now,
+            send_test_telemetry_task
         ])
         .run(tauri::generate_context!())
         .expect("LookIt desktop runtime failed");

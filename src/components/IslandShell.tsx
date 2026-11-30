@@ -10,6 +10,7 @@ import { ExpandedPanel } from './ExpandedPanel'
 export function IslandShell() {
   const { islandMode, tasks, settings, fullscreen } = useLookItStore()
   const shell = useRef<HTMLDivElement>(null)
+  const alertTask = useRef<string | null>(null)
   const hoverTimer = useRef(0),
     leaveTimer = useRef(0),
     alertTimer = useRef(0)
@@ -67,14 +68,23 @@ export function IslandShell() {
   useEffect(() => {
     // Transient alerts are based on a status change, never on the initial demo snapshot.
     return useLookItStore.subscribe((next, prev) => {
-      if (next.tasks === prev.tasks || next.islandMode !== 'compact' || next.fullscreen) return
-      const changed = next.tasks.some((t) => {
+      if (next.islandMode !== 'peek') alertTask.current = null
+      if (
+        !prev.hydrated ||
+        next.tasks === prev.tasks ||
+        next.islandMode === 'expanded' ||
+        next.fullscreen
+      )
+        return
+      const changed = next.tasks.find((t) => {
         const before = prev.tasks.find((p) => p.id === t.id)
         return (
           before?.status !== t.status && (t.status === 'needs_approval' || t.status === 'completed')
         )
       })
       if (changed) {
+        alertTask.current = changed.id
+        clearTimeout(leaveTimer.current)
         next.setMode('peek')
         clearTimeout(alertTimer.current)
         alertTimer.current = window.setTimeout(() => {
@@ -138,7 +148,7 @@ export function IslandShell() {
             {islandMode === 'expanded' ? (
               <ExpandedPanel />
             ) : islandMode === 'peek' ? (
-              <PeekBar />
+              <PeekBar alertTaskId={alertTask.current} />
             ) : (
               <CompactPill />
             )}

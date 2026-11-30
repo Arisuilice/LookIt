@@ -11,7 +11,11 @@ export async function command<T>(
   return isDesktop ? invoke<T>(name, args) : preview()
 }
 
-export function nativeEvent<T>(name: string, handler: (payload: T) => void): () => void {
+export function nativeEvent<T>(
+  name: string,
+  handler: (payload: T) => void,
+  ready?: () => void,
+): () => void {
   let disposed = false
   let stop: UnlistenFn | undefined
   if (isDesktop) {
@@ -20,10 +24,16 @@ export function nativeEvent<T>(name: string, handler: (payload: T) => void): () 
     })
       .then((unlisten) => {
         if (disposed) unlisten()
-        else stop = unlisten
+        else {
+          stop = unlisten
+          ready?.()
+        }
       })
-      .catch((error) => console.error('LookIt event subscription', name, error))
-  }
+      .catch((error) => {
+        console.error('LookIt event subscription', name, error)
+        if (!disposed) ready?.()
+      })
+  } else ready?.()
   return () => {
     disposed = true
     stop?.()

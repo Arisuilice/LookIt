@@ -24,7 +24,7 @@ impl HitRect {
     }
 }
 
-#[derive(Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Cadence {
     Rolling,
@@ -33,7 +33,7 @@ pub enum Cadence {
     Monthly,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QuotaWindow {
     pub id: String,
@@ -76,7 +76,7 @@ impl QuotaWindow {
     }
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ResetCardLog {
     pub id: String,
@@ -85,7 +85,7 @@ pub struct ResetCardLog {
     pub previous_remaining: u8,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Source {
     Estimated,
@@ -93,12 +93,13 @@ pub enum Source {
     Live,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SubscriptionQuota {
     pub provider_id: String,
     pub name: String,
     pub plan: String,
+    #[serde(default)]
     pub windows: Vec<QuotaWindow>,
     pub expires_on: NaiveDate,
     pub auto_renew: bool,
@@ -106,6 +107,7 @@ pub struct SubscriptionQuota {
     pub reset_card_limit: u32,
     pub source: Source,
     pub burn_rate: Option<f64>,
+    #[serde(default)]
     pub reset_log: Vec<ResetCardLog>,
 }
 
@@ -162,18 +164,32 @@ impl SubscriptionQuota {
     }
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TaskStatus {
     NeedsApproval,
     Failed,
+    #[default]
     Running,
     Completed,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TaskOrigin {
+    #[default]
+    Demo,
+    Telemetry,
+    Local,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentTask {
+    #[serde(default)]
+    pub origin: TaskOrigin,
+    #[serde(default)]
+    pub updated_at: DateTime<Utc>,
     pub id: String,
     pub agent_id: String,
     pub agent_name: String,
@@ -188,14 +204,14 @@ pub struct AgentTask {
     pub finished_at: Option<DateTime<Utc>>,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum TriggerMode {
     HoverPeek,
     Click,
 }
 
-#[derive(Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Anchor {
     Left,
@@ -211,14 +227,14 @@ impl Anchor {
         }
     }
 }
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Theme {
     Dark,
     Light,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LookItSettings {
     pub trigger_mode: TriggerMode,
@@ -228,12 +244,19 @@ pub struct LookItSettings {
     pub theme: Theme,
     pub privacy_mode: bool,
     pub fullscreen_auto_hide: bool,
+    #[serde(default = "scanner_default")]
+    pub local_scanner_enabled: bool,
     pub auth_token: String,
 }
+fn scanner_default() -> bool {
+    true
+}
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
+    #[serde(default)]
+    pub revision: u64,
     pub quotas: Vec<SubscriptionQuota>,
     pub tasks: Vec<AgentTask>,
     pub settings: LookItSettings,
@@ -271,8 +294,10 @@ impl Snapshot {
         for t in &mut tasks {
             t.started_at += delta;
             t.finished_at = t.finished_at.map(|v| v + delta);
+            t.updated_at = t.finished_at.unwrap_or(t.started_at);
         }
         Self {
+            revision: 0,
             quotas,
             tasks,
             settings: LookItSettings {
@@ -283,6 +308,7 @@ impl Snapshot {
                 theme: Theme::Dark,
                 privacy_mode: false,
                 fullscreen_auto_hide: true,
+                local_scanner_enabled: true,
                 auth_token: Uuid::new_v4().to_string(),
             },
         }

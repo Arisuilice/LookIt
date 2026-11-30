@@ -17,11 +17,13 @@ export function CopyButton({ text, label }: { text: string; label: string }) {
   }
   const name = status === 'idle' ? label : status === 'copied' ? '已复制' : '复制失败'
   return (
-    <button type="button" className="icon-btn" onClick={copy} aria-label={name} title={name}>
-      {status === 'idle' ? <Copy /> : status === 'copied' ? <Check /> : <CircleAlert />}
+    <>
+      <button type="button" className="icon-btn" onClick={copy} aria-label={label} title={name}>
+        {status === 'idle' ? <Copy /> : status === 'copied' ? <Check /> : <CircleAlert />}
+      </button>
       <span className="sr-only" role="status">
         {status !== 'idle' && name}
       </span>
-    </button>
+    </>
   )
 }

@@ -5,10 +5,10 @@ import { attentionQueue, countdown, quotaSignals, statusInfo } from '../lib/quot
 import { ProviderIcon } from './common/ProviderIcon'
 import { QuotaBar } from './common/QuotaBar'
 
-export function PeekBar() {
+export function PeekBar({ alertTaskId }: { alertTaskId: string | null }) {
   const { tasks, quotas, privacyMode, setMode } = useLookItStore()
   const now = useCountdownTick()
-  const task = attentionQueue(tasks)[0]
+  const task = tasks.find((t) => t.id === alertTaskId) ?? attentionQueue(tasks)[0]
   const { tightest, soonest } = quotaSignals(quotas)
   const quota = tightest && quotas.find((q) => q.windows.includes(tightest))
   return (

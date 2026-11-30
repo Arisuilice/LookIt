@@ -201,7 +201,7 @@ mod platform {
                     let enabled = state
                         .data
                         .lock()
-                        .is_ok_and(|d| d.settings.fullscreen_auto_hide);
+                        .is_ok_and(|d| d.snapshot.settings.fullscreen_auto_hide);
                     let next = enabled && covers_monitor(handle);
                     // A WebView starting during fullscreen may subscribe after the first event.
                     let visible_island = region.lock().is_ok_and(|r| r.rect.width > 0.0);

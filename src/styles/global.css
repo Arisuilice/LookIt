@@ -651,9 +651,27 @@ summary::-webkit-details-marker {
 }
 .telemetry code,
 .telemetry pre {
+  max-height: 9rem;
+  overflow: auto;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   user-select: text;
+}
+.filters .scan-btn {
+  padding: 0;
+  background: transparent;
+}
+.hook-example {
+  margin-top: 6px;
+}
+.agent-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  justify-content: flex-end;
+}
+.task-card h3 {
+  overflow-wrap: anywhere;
 }
 .telemetry pre {
   margin-top: 5px;

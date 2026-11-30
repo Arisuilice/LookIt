@@ -1,7 +1,6 @@
 import { Boxes } from 'lucide-react'
-import type { ProviderId } from '../../types/lookit'
 
-export function ProviderIcon({ id, size = 26 }: { id: ProviderId; size?: number }) {
+export function ProviderIcon({ id, size = 26 }: { id: string; size?: number }) {
   let mark
   switch (id) {
     case 'claude':

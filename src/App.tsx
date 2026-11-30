@@ -16,6 +16,7 @@ export function App() {
   useEffect(() => {
     const state = useLookItStore.getState
     const clean = [
+      state().subscribeTelemetry(),
       nativeEvent('toggle-expand', () =>
         state().setMode(state().islandMode === 'expanded' ? 'compact' : 'expanded'),
       ),
@@ -30,7 +31,6 @@ export function App() {
         if (fullscreen) state().setMode('compact')
       }),
     ]
-    void state().hydrate()
     return () => clean.forEach((stop) => stop())
   }, [])
   return <IslandShell />

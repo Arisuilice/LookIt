@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 import { createSeed } from '../data/seedData'
-import { command } from '../lib/tauriBridge'
+import { command, nativeEvent } from '../lib/tauriBridge'
 import { rollover } from '../lib/quota'
 import type {
   ActiveTab,
@@ -9,9 +9,16 @@ import type {
   ProviderId,
   Snapshot,
   SubscriptionQuota,
+  TelemetryStatus,
 } from '../types/lookit'
 
 interface IslandStore extends Snapshot {
+  hydrated: boolean
+  telemetryStatus: TelemetryStatus
+  subscribeTelemetry: () => () => void
+  refreshTelemetryStatus: () => Promise<void>
+  scanLocalNow: () => Promise<boolean>
+  sendTestTelemetryTask: () => Promise<boolean>
   islandMode: IslandMode
   activeTab: ActiveTab
   showSettings: boolean
@@ -39,7 +46,34 @@ interface IslandStore extends Snapshot {
 }
 
 const seed = createSeed()
+const offline: TelemetryStatus = {
+  listening: false,
+  port: 19820,
+  error: null,
+  detectedAgents: [],
+  lastScanAt: null,
+}
 export const useLookItStore = create<IslandStore>((set, get) => {
+  const fail = (error: unknown) => {
+    set({ error: error instanceof Error ? error.message : String(error) })
+    return false
+  }
+  const receive = (next: Snapshot) => {
+    // IPC replies and pushed snapshots can arrive in either order.
+    if (next.revision !== undefined && next.revision <= (get().revision ?? -1)) return
+    set({ ...next, privacyMode: next.settings.privacyMode, hydrated: true, error: null })
+  }
+  let statusVersion = 0
+  const readStatus = async (name: string) => {
+    const version = ++statusVersion
+    try {
+      const telemetryStatus = await command(name, {}, () => offline)
+      if (version === statusVersion) set({ telemetryStatus })
+      return true
+    } catch (error) {
+      return fail(error)
+    }
+  }
   // Serialize IPC responses and evaluate settings patches against the latest snapshot.
   let tail: Promise<unknown> = Promise.resolve()
   const commit = (operation: (state: Snapshot) => Promise<Snapshot>) => {
@@ -47,25 +81,47 @@ export const useLookItStore = create<IslandStore>((set, get) => {
       .then(async () => {
         const { quotas, tasks, settings } = get()
         const next = await operation({ quotas, tasks, settings })
-        set({
-          quotas: next.quotas,
-          tasks: next.tasks,
-          settings: next.settings,
-          privacyMode: next.settings.privacyMode,
-          error: null,
-        })
+        receive(next)
         return true
       })
-      .catch((error) => {
-        set({ error: error instanceof Error ? error.message : String(error) })
-        return false
-      })
+      .catch(fail)
     tail = run
     return run
   }
   let rolling = false
   return {
     ...seed,
+    hydrated: false,
+    telemetryStatus: offline,
+    subscribeTelemetry: () => {
+      const stopState = nativeEvent('state-updated', receive, () => void get().hydrate())
+      const stopStatus = nativeEvent<TelemetryStatus>(
+        'telemetry-status',
+        (telemetryStatus) => {
+          statusVersion++
+          set({ telemetryStatus })
+        },
+        () => void get().refreshTelemetryStatus(),
+      )
+      return () => {
+        stopState()
+        stopStatus()
+      }
+    },
+    refreshTelemetryStatus: async () => {
+      await readStatus('get_telemetry_status')
+    },
+    scanLocalNow: () => readStatus('scan_local_agents_now'),
+    sendTestTelemetryTask: async () => {
+      try {
+        await command('send_test_telemetry_task', {}, () => {
+          throw new Error('请在桌面版测试本地遥测')
+        })
+        return true
+      } catch (error) {
+        return fail(error)
+      }
+    },
     islandMode: 'compact',
     activeTab: 'overview',
     selectedProviderId: null,
@@ -153,8 +209,9 @@ export const useLookItStore = create<IslandStore>((set, get) => {
         })),
       ),
     acknowledgeTask: (id) =>
-      commit((state) =>
-        command('acknowledge_task', { id }, () => ({
+      commit((state) => {
+        const updatedAt = new Date().toISOString()
+        return command('acknowledge_task', { id }, () => ({
           ...state,
           tasks: state.tasks.map((task) =>
             task.id !== id || !['needs_approval', 'failed'].includes(task.status)
@@ -165,11 +222,12 @@ export const useLookItStore = create<IslandStore>((set, get) => {
                   currentStep: '已手动解决',
                   progress: 1,
                   step: task.totalSteps,
-                  finishedAt: new Date().toISOString(),
+                  finishedAt: updatedAt,
+                  updatedAt,
                 },
           ),
-        })),
-      ),
+        }))
+      }),
     dismissTask: (id) =>
       commit((state) =>
         command('dismiss_task', { id }, () => ({
